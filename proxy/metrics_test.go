@@ -58,13 +58,30 @@ func mineShare(t *testing.T, nonce uint64) (nonceHex, mixHex string) {
 // startMetricsMock serves fixed work at height 8 with the given getWork target.
 // A huge target (e2eWorkTarget) yields shares only; a tiny difficulty (0xff..ff
 // target) makes a valid share also a valid block.
-func startMetricsMock(target string) *httptest.Server {
+func startMetricsMock(target string, submitMode ...string) *httptest.Server {
+	mode := "accepted"
+	if len(submitMode) > 0 {
+		mode = submitMode[0]
+	}
+
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string `json:"method"`
 		}
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &req)
+
+		if req.Method == "eth_submitWork" && mode == "error" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"id":      0,
+				"jsonrpc": "2.0",
+				"error": map[string]interface{}{
+					"code":    -32000,
+					"message": "mock submit failure",
+				},
+			})
+			return
+		}
 
 		var result interface{}
 		switch req.Method {
@@ -73,13 +90,12 @@ func startMetricsMock(target string) *httptest.Server {
 		case "eth_getBlockByNumber":
 			result = map[string]string{"number": "0x8", "difficulty": "0x1"}
 		case "eth_submitWork":
-			result = true
+			result = mode != "rejected"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": 0, "jsonrpc": "2.0", "result": result})
 	}))
 }
-
-func newMetricsProxy(t *testing.T, coin, target string) (*ProxyServer, *BlockTemplate) {
+func newMetricsProxy(t *testing.T, coin, target string, submitMode ...string) (*ProxyServer, *BlockTemplate) {
 	t.Helper()
 	backend := storage.NewRedisClient(&storage.Config{Endpoint: "127.0.0.1:6379"}, coin)
 	if _, err := backend.Check(); err != nil {
@@ -87,7 +103,7 @@ func newMetricsProxy(t *testing.T, coin, target string) (*ProxyServer, *BlockTem
 	}
 	flushKeys(backend, coin)
 
-	node := startMetricsMock(target)
+	node := startMetricsMock(target, submitMode...)
 	t.Cleanup(node.Close)
 
 	cfg := e2eConfig(node.URL)
@@ -148,4 +164,54 @@ func TestBlockFoundMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(metrics.SubmitAccepted)) - beforeAccepted; got != 1 {
 		t.Fatalf("block_submissions{accepted} delta = %v, want 1", got)
 	}
+}
+
+func assertFailedBlockSubmissionCreditsShare(t *testing.T, coin, mode, status string) {
+	t.Helper()
+
+	easyTarget := "0x" + strings.Repeat("f", 64)
+	proxy, tpl := newMetricsProxy(t, coin, easyTarget, mode)
+
+	beforeValid := shareCount(metrics.ShareValid)
+	beforeSubmission := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(status))
+
+	nonce, mix := mineShare(t, 0)
+	exist, valid := proxy.processShare(
+		e2eLogin, "rig1", "127.0.0.1", tpl,
+		[]string{nonce, e2eHeader, mix},
+	)
+
+	if exist || !valid {
+		t.Fatalf("processShare = (exist=%v, valid=%v), want (false, true)", exist, valid)
+	}
+
+	if got := shareCount(metrics.ShareValid) - beforeValid; got != 1 {
+		t.Fatalf("valid share counter delta = %v, want 1", got)
+	}
+
+	if got := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(status)) - beforeSubmission; got != 1 {
+		t.Fatalf("block submission %q counter delta = %v, want 1", status, got)
+	}
+
+	credited, err := proxy.backend.Client().HGet(
+		context.Background(), coin+":shares:roundCurrent", e2eLogin,
+	).Int64()
+	if err != nil {
+		t.Fatalf("could not read credited share from Redis: %v", err)
+	}
+	if credited != 1 {
+		t.Fatalf("credited round shares = %d, want 1", credited)
+	}
+}
+
+func TestRejectedBlockSubmissionStillCreditsShare(t *testing.T) {
+	assertFailedBlockSubmissionCreditsShare(
+		t, "testmetricsreject", "rejected", metrics.SubmitRejected,
+	)
+}
+
+func TestBlockSubmissionErrorStillCreditsShare(t *testing.T) {
+	assertFailedBlockSubmissionCreditsShare(
+		t, "testmetricserror", "error", metrics.SubmitError,
+	)
 }

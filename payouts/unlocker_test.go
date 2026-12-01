@@ -207,3 +207,19 @@ func TestMatchCandidate(t *testing.T) {
 		t.Error("Must match with hash")
 	}
 }
+
+func TestChargeFeeOnePercent(t *testing.T) {
+	reward := new(big.Rat).SetInt64(1000000000000000000)
+
+	minersProfit, poolProfit := chargeFee(reward, 1.0)
+
+	expectedMiners := new(big.Rat).SetInt64(990000000000000000)
+	expectedPool := new(big.Rat).SetInt64(10000000000000000)
+
+	if minersProfit.Cmp(expectedMiners) != 0 {
+		t.Fatalf("miners should receive 99%%: got %s", minersProfit.RatString())
+	}
+	if poolProfit.Cmp(expectedPool) != 0 {
+		t.Fatalf("pool should receive 1%%: got %s", poolProfit.RatString())
+	}
+}

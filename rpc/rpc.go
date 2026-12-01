@@ -111,7 +111,7 @@ func (r *RPCClient) GetPendingBlock() (*GetBlockReplyPart, error) {
 		err = json.Unmarshal(*rpcResp.Result, &reply)
 		return reply, err
 	}
-	return nil, nil
+	return nil, errors.New("eth_getBlockByNumber returned no pending block")
 }
 
 func (r *RPCClient) GetBlockByHeight(height int64) (*GetBlockReply, error) {
@@ -313,14 +313,19 @@ func (r *RPCClient) doPost(url string, method string, params interface{}) (*JSON
 }
 
 func (r *RPCClient) Check() bool {
-	_, err := r.GetWork()
-	if err != nil {
+	work, err := r.GetWork()
+	if err != nil || len(work) < 3 {
+		r.markSick()
+		return false
+	}
+	pending, err := r.GetPendingBlock()
+	if err != nil || pending == nil || pending.Number == "" || pending.Difficulty == "" {
+		r.markSick()
 		return false
 	}
 	r.markAlive()
 	return !r.Sick()
 }
-
 func (r *RPCClient) Sick() bool {
 	r.RLock()
 	defer r.RUnlock()

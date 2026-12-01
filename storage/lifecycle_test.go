@@ -25,7 +25,7 @@ func TestWriteBlockCandidate(t *testing.T) {
 
 	// Block found (its own share counts too: +100 for 0xaa). params[0] is the
 	// nonce used to key the round.
-	exist, err := r.WriteBlock("0xaa", "rig2", []string{"0x3", "0xp3", "0xm3"}, 100, 12345, 100, 0)
+	exist, err := r.WriteBlock("0xaa", "rig2", []string{"0x3", "0xp3", "0xm3"}, 100, big.NewInt(12345), 100, 0)
 	if err != nil {
 		t.Fatalf("WriteBlock error: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestBlockMaturation(t *testing.T) {
 	reset()
 
 	r.WriteShare("0xaa", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 200, 0)
-	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, 5000, 200, 0)
+	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 200, 0)
 
 	candidates, _ := r.GetCandidates(1000)
 	if len(candidates) != 1 {
@@ -128,7 +128,7 @@ func TestBlockOrphan(t *testing.T) {
 	reset()
 
 	r.WriteShare("0xcc", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 300, 0)
-	r.WriteBlock("0xcc", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, 5000, 300, 0)
+	r.WriteBlock("0xcc", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 300, 0)
 
 	candidates, _ := r.GetCandidates(1000)
 	block := candidates[0]
@@ -163,7 +163,7 @@ func TestCollectStatsShape(t *testing.T) {
 	reset()
 
 	r.WriteShare("0xaa", "rig1", []string{"0x1", "0xp1", "0xm1"}, 100, 400, time.Hour)
-	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 100, 5000, 400, time.Hour)
+	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 100, big.NewInt(5000), 400, time.Hour)
 
 	stats, err := r.CollectStats(time.Hour, 50, 50)
 	if err != nil {

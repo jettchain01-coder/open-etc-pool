@@ -89,6 +89,11 @@ func main() {
 	metrics.SetBuildInfo(version)
 
 	readConfig(&cfg)
+	if cfg.Payouts.Enabled {
+		if err := cfg.Payouts.Validate(); err != nil {
+			log.Fatalf("Invalid payouts configuration: %v", err)
+		}
+	}
 
 	if cfg.Threads > 0 {
 		runtime.GOMAXPROCS(cfg.Threads)

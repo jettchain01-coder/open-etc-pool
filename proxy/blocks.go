@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"log"
 	"math/big"
 	"strconv"
@@ -28,6 +29,7 @@ type BlockTemplate struct {
 	Difficulty           *big.Int
 	Height               uint64
 	GetPendingBlockCache *rpc.GetBlockReplyPart
+	upstream             *rpc.RPCClient
 	nonces               map[string]bool
 	headers              map[string]heightDiffPair
 }
@@ -47,71 +49,119 @@ func (b Block) MixDigest() common.Hash   { return b.mixDigest }
 func (b Block) NumberU64() uint64        { return b.number }
 
 func (s *ProxyServer) fetchBlockTemplate() {
-	rpc := s.rpc()
+	upstream := s.rpc()
+	if upstream == nil {
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Mining work unavailable: no healthy upstream")
+		return
+	}
+
 	t := s.currentBlockTemplate()
-	pendingReply, height, diff, err := s.fetchPendingBlock()
+	pendingReply, height, diff, err := s.fetchPendingBlockFrom(upstream)
 	if err != nil {
-		log.Printf("Error while refreshing pending block on %s: %s", rpc.Name, err)
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Error refreshing pending block on %s: %s", upstream.Name, err)
 		return
 	}
-	reply, err := rpc.GetWork()
+
+	reply, err := upstream.GetWork()
 	if err != nil {
-		log.Printf("Error while refreshing block template on %s: %s", rpc.Name, err)
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Error refreshing mining work on %s: %s", upstream.Name, err)
 		return
 	}
-	// No need to update, we have fresh job
-	if t != nil && t.Header == reply[0] {
+
+	if len(reply) != 3 && len(reply) != 4 {
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Invalid work response from %s: expected 3 or 4 values, got %d", upstream.Name, len(reply))
+		return
+	}
+
+	if reply[0] == "" || reply[1] == "" || reply[2] == "" || len(reply[0]) < 10 {
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Incomplete mining work response from %s", upstream.Name)
+		return
+	}
+
+	if len(reply) == 4 {
+		workHeight, parseErr := strconv.ParseUint(strings.TrimPrefix(reply[3], "0x"), 16, 64)
+		if parseErr != nil || workHeight != height {
+			s.blockTemplate.Store((*BlockTemplate)(nil))
+			log.Printf("Mismatched mining work height from %s: work=%s pending=%d", upstream.Name, reply[3], height)
+			return
+		}
+	}
+
+	if t != nil && t.upstream == upstream && t.Header == reply[0] {
+		return
+	}
+
+	targetDiff, err := util.TargetHexToDiffChecked(reply[2])
+	if err != nil {
+		s.blockTemplate.Store((*BlockTemplate)(nil))
+		log.Printf("Invalid work target on %s: %s", upstream.Name, err)
 		return
 	}
 
 	pendingReply.Difficulty = util.ToHex(s.config.Proxy.Difficulty)
-
 	newTemplate := BlockTemplate{
 		Header:               reply[0],
 		Seed:                 reply[1],
 		Target:               reply[2],
+		Difficulty:           new(big.Int).Set(diff),
 		Height:               height,
-		Difficulty:           big.NewInt(diff),
 		GetPendingBlockCache: pendingReply,
+		upstream:             upstream,
 		headers:              make(map[string]heightDiffPair),
 	}
-	// Copy job backlog and add current one
+
 	newTemplate.headers[reply[0]] = heightDiffPair{
-		diff:   util.TargetHexToDiff(reply[2]),
+		diff:   targetDiff,
 		height: height,
 	}
-	if t != nil {
+
+	if t != nil && t.upstream == upstream {
 		for k, v := range t.headers {
-			if v.height > height-maxBacklog {
+			if v.height <= height && height-v.height < maxBacklog {
 				newTemplate.headers[k] = v
 			}
 		}
 	}
-	s.blockTemplate.Store(&newTemplate)
-	log.Printf("New block to mine on %s at height %d / %s", rpc.Name, height, reply[0][0:10])
 
-	// Stratum
+	s.blockTemplate.Store(&newTemplate)
+	log.Printf("New block to mine on %s at height %d / %s", upstream.Name, height, reply[0][0:10])
+
 	if s.config.Proxy.Stratum.Enabled {
 		go s.broadcastNewJobs()
 	}
 }
 
-func (s *ProxyServer) fetchPendingBlock() (*rpc.GetBlockReplyPart, uint64, int64, error) {
-	rpc := s.rpc()
-	reply, err := rpc.GetPendingBlock()
-	if err != nil {
-		log.Printf("Error while refreshing pending block on %s: %s", rpc.Name, err)
-		return nil, 0, 0, err
+func (s *ProxyServer) fetchPendingBlock() (*rpc.GetBlockReplyPart, uint64, *big.Int, error) {
+	return s.fetchPendingBlockFrom(s.rpc())
+}
+
+func (s *ProxyServer) fetchPendingBlockFrom(upstream *rpc.RPCClient) (*rpc.GetBlockReplyPart, uint64, *big.Int, error) {
+	if upstream == nil {
+		return nil, 0, nil, errors.New("no healthy mining upstream")
 	}
-	blockNumber, err := strconv.ParseUint(strings.Replace(reply.Number, "0x", "", -1), 16, 64)
+
+	reply, err := upstream.GetPendingBlock()
 	if err != nil {
-		log.Println("Can't parse pending block number")
-		return nil, 0, 0, err
+		return nil, 0, nil, err
 	}
-	blockDiff, err := strconv.ParseInt(strings.Replace(reply.Difficulty, "0x", "", -1), 16, 64)
+	if reply == nil {
+		return nil, 0, nil, errors.New("pending block response is empty")
+	}
+
+	blockNumber, err := strconv.ParseUint(strings.TrimPrefix(reply.Number, "0x"), 16, 64)
 	if err != nil {
-		log.Println("Can't parse pending block difficulty")
-		return nil, 0, 0, err
+		return nil, 0, nil, err
 	}
+
+	blockDiff, ok := new(big.Int).SetString(strings.TrimPrefix(reply.Difficulty, "0x"), 16)
+	if !ok || blockDiff.Sign() <= 0 {
+		return nil, 0, nil, errors.New("invalid pending block difficulty")
+	}
+
 	return reply, blockNumber, blockDiff, nil
 }

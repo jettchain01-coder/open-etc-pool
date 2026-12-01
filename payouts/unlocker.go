@@ -571,7 +571,11 @@ func calculateRewardsForShares(shares map[string]int64, total int64, reward *big
 
 // Returns new value after fee deduction and fee value.
 func chargeFee(value *big.Rat, fee float64) (*big.Rat, *big.Rat) {
-	feePercent := new(big.Rat).SetFloat64(fee / 100)
+	feeDecimal, ok := new(big.Rat).SetString(strconv.FormatFloat(fee, 'f', -1, 64))
+	if !ok {
+		return new(big.Rat).Set(value), new(big.Rat)
+	}
+	feePercent := new(big.Rat).Quo(feeDecimal, big.NewRat(100, 1))
 	feeValue := new(big.Rat).Mul(value, feePercent)
 	return new(big.Rat).Sub(value, feeValue), feeValue
 }

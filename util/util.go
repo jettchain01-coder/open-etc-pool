@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
+	"errors"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 )
@@ -39,9 +39,30 @@ func GetTargetHex(diff int64) string {
 	return string(hexutil.Encode(diff1.Bytes()))
 }
 
+func TargetHexToDiffChecked(targetHex string) (*big.Int, error) {
+	targetBytes, err := hexutil.Decode(targetHex)
+	if err != nil {
+		return nil, err
+	}
+	if len(targetBytes) > 32 {
+		return nil, errors.New("target exceeds 256 bits")
+	}
+
+	target := new(big.Int).SetBytes(targetBytes)
+	if target.Sign() <= 0 {
+		return nil, errors.New("target must be greater than zero")
+	}
+
+	difficulty := new(big.Int).Div(new(big.Int).Set(pow256), target)
+	return difficulty, nil
+}
+
 func TargetHexToDiff(targetHex string) *big.Int {
-	targetBytes := common.FromHex(targetHex)
-	return new(big.Int).Div(pow256, new(big.Int).SetBytes(targetBytes))
+	difficulty, err := TargetHexToDiffChecked(targetHex)
+	if err != nil {
+		return nil
+	}
+	return difficulty
 }
 
 func ToHex(n int64) string {

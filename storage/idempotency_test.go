@@ -14,7 +14,7 @@ func TestUnlockerCreditIsAtomicWithSetRemoval(t *testing.T) {
 	reset()
 
 	r.WriteShare("0xaa", "rig1", []string{"0x1", "0xp1", "0xm1"}, 100, 500, 0)
-	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 100, 5000, 500, 0)
+	r.WriteBlock("0xaa", "rig1", []string{"0x2", "0xp2", "0xm2"}, 100, big.NewInt(5000), 500, 0)
 
 	candidates, _ := r.GetCandidates(1000)
 	if len(candidates) != 1 {

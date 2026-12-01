@@ -62,7 +62,7 @@ func NewProxy(cfg *Config, backend *storage.RedisClient) *ProxyServer {
 	}
 	policy := policy.Start(&cfg.Proxy.Policy, backend)
 
-	proxy := &ProxyServer{config: cfg, backend: backend, policy: policy}
+	proxy := &ProxyServer{config: cfg, backend: backend, policy: policy, upstream: -1}
 	proxy.diff = util.GetTargetHex(cfg.Proxy.Difficulty)
 
 	proxy.upstreams = make([]*rpc.RPCClient, len(cfg.Upstream))
@@ -70,7 +70,12 @@ func NewProxy(cfg *Config, backend *storage.RedisClient) *ProxyServer {
 		proxy.upstreams[i] = rpc.NewRPCClient(v.Name, v.Url, v.Timeout)
 		log.Printf("Upstream: %s => %s", v.Name, v.Url)
 	}
-	log.Printf("Default upstream: %s => %s", proxy.rpc().Name, proxy.rpc().Url)
+	proxy.checkUpstreams()
+if selected := proxy.rpc(); selected != nil {
+log.Printf("Selected mining upstream: %s => %s", selected.Name, selected.Url)
+} else {
+log.Printf("No healthy mining upstream available; mining work disabled")
+}
 
 	if cfg.Proxy.Stratum.Enabled {
 		proxy.sessions = make(map[*Session]struct{})
@@ -153,27 +158,34 @@ func (s *ProxyServer) Start() {
 }
 
 func (s *ProxyServer) rpc() *rpc.RPCClient {
-	i := atomic.LoadInt32(&s.upstream)
-	return s.upstreams[i]
+i := atomic.LoadInt32(&s.upstream)
+if i < 0 || int(i) >= len(s.upstreams) {
+return nil
+}
+return s.upstreams[i]
 }
 
 func (s *ProxyServer) checkUpstreams() {
-	candidate := int32(0)
-	backup := false
+candidate := int32(-1)
 
-	for i, v := range s.upstreams {
-		ok := v.Check()
-		metrics.SetUpstreamHealthy(v.Url, ok)
-		if ok && !backup {
-			candidate = int32(i)
-			backup = true
-		}
-	}
+for i, v := range s.upstreams {
+ok := v.Check()
+metrics.SetUpstreamHealthy(v.Url, ok)
+if ok && candidate == -1 {
+candidate = int32(i)
+}
+}
 
-	if s.upstream != candidate {
-		log.Printf("Switching to %v upstream", s.upstreams[candidate].Name)
-		atomic.StoreInt32(&s.upstream, candidate)
-	}
+current := atomic.LoadInt32(&s.upstream)
+if current != candidate {
+if candidate == -1 {
+log.Printf("No healthy mining upstream available; mining work disabled")
+} else {
+selected := s.upstreams[candidate]
+log.Printf("Switching to mining upstream %s => %s", selected.Name, selected.Url)
+}
+atomic.StoreInt32(&s.upstream, candidate)
+}
 }
 
 func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {

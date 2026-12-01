@@ -3,3 +3,22 @@ config.json
 testnet.json
 
 /open-etc-pool
+
+# MIDNIGHT private configuration
+config-mainnet.json
+config-mainnet.json.*
+config.json.*
+.env
+.env.*
+*.key
+*.pem
+
+# Local backups and recovery copies
+*.backup
+*.before-*
+*.pre-*
+
+# Compiled executables
+/midnight-pool
+/midnight-pool-current
+/open-etc-pool-v113

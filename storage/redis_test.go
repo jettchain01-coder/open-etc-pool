@@ -2,10 +2,12 @@ package storage
 
 import (
 	"log"
+	"math/big"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,8 +20,12 @@ func TestWriteBlockRecordsCandidateAtomically(t *testing.T) {
 	r.client.HSet(ctx, r.formatKey("shares", "roundCurrent"), "0xaa", 100, "0xbb", 50)
 	r.client.HSet(ctx, r.formatKey("stats"), "roundShares", 150)
 
+	hugeDifficulty, ok := new(big.Int).SetString("9223372036854775808", 10)
+	if !ok {
+		t.Fatal("could not create large difficulty")
+	}
 	params := []string{"0xnonce", "0xpow", "0xmix"}
-	exist, err := r.WriteBlock("0xcc", "rig", params, 10, 1000, 42, time.Hour)
+	exist, err := r.WriteBlock("0xcc", "rig", params, 10, hugeDifficulty, 42, time.Hour)
 	if err != nil || exist {
 		t.Fatalf("WriteBlock: exist=%v err=%v", exist, err)
 	}
@@ -42,7 +48,7 @@ func TestWriteBlockRecordsCandidateAtomically(t *testing.T) {
 		t.Fatalf("want 1 candidate, got %d", len(cands))
 	}
 	c := cands[0]
-	if c.Height != 42 || c.Nonce != "0xnonce" || c.Difficulty != 1000 {
+	if c.Height != 42 || c.Nonce != "0xnonce" || c.Difficulty == nil || c.Difficulty.Cmp(hugeDifficulty) != 0 {
 		t.Fatalf("candidate mismatch: %+v", c)
 	}
 	if c.TotalShares != 160 {
@@ -406,7 +412,7 @@ func reset() {
 func TestPoolChartSampleGateAndTrim(t *testing.T) {
 	reset()
 	const sample = 10 * time.Minute // 600s gate
-	const window = time.Hour         // 3600s
+	const window = time.Hour        // 3600s
 
 	if err := r.WritePoolChart(1000, 500, 3, sample, window); err != nil {
 		t.Fatal(err)
@@ -494,5 +500,123 @@ func TestLockPayoutsSurfacesBackendError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "Unable to acquire lock") {
 		t.Fatalf("backend error masked as lock contention: %v", err)
+	}
+}
+
+func TestConcurrentDuplicateShareSubmissions(t *testing.T) {
+	reset()
+
+	const workers = 20
+	params := []string{"0xnonce-concurrent", "0xpow-concurrent", "0xmix-concurrent"}
+
+	type result struct {
+		duplicate bool
+		err       error
+	}
+
+	results := make(chan result, workers)
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			duplicate, err := r.WriteShare("miner-concurrent", "rig1", params, 10, 100, time.Hour)
+			results <- result{duplicate: duplicate, err: err}
+		}()
+	}
+
+	wg.Wait()
+	close(results)
+
+	accepted, duplicates := 0, 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("WriteShare error: %v", result.err)
+		}
+		if result.duplicate {
+			duplicates++
+		} else {
+			accepted++
+		}
+	}
+
+	if accepted != 1 || duplicates != workers-1 {
+		t.Fatalf("accepted=%d duplicates=%d; want 1 and %d", accepted, duplicates, workers-1)
+	}
+
+	shares, err := r.client.HGet(ctx, r.formatKey("shares", "roundCurrent"), "miner-concurrent").Int64()
+	if err != nil || shares != 10 {
+		t.Fatalf("round shares=%d err=%v; want 10", shares, err)
+	}
+
+	roundShares, err := r.client.HGet(ctx, r.formatKey("stats"), "roundShares").Int64()
+	if err != nil || roundShares != 10 {
+		t.Fatalf("stats roundShares=%d err=%v; want 10", roundShares, err)
+	}
+
+	count, err := r.client.ZCard(ctx, r.formatKey("hashrate")).Result()
+	if err != nil || count != 1 {
+		t.Fatalf("hashrate entries=%d err=%v; want 1", count, err)
+	}
+}
+
+func TestConcurrentDuplicateBlockSubmissions(t *testing.T) {
+	reset()
+
+	const workers = 20
+	params := []string{"0xblocknonce", "0xblockpow", "0xblockmix"}
+	difficulty := big.NewInt(5000)
+
+	type result struct {
+		duplicate bool
+		err       error
+	}
+
+	results := make(chan result, workers)
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			duplicate, err := r.WriteBlock(
+				"miner-block", "rig1", params, 10,
+				difficulty, 100, time.Hour,
+			)
+			results <- result{duplicate: duplicate, err: err}
+		}()
+	}
+
+	wg.Wait()
+	close(results)
+
+	accepted, duplicates := 0, 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("WriteBlock error: %v", result.err)
+		}
+		if result.duplicate {
+			duplicates++
+		} else {
+			accepted++
+		}
+	}
+
+	if accepted != 1 || duplicates != workers-1 {
+		t.Fatalf("accepted=%d duplicates=%d; want 1 and %d",
+			accepted, duplicates, workers-1)
+	}
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("candidates=%d err=%v; want 1", len(candidates), err)
+	}
+
+	blocksFound, err := r.client.HGet(
+		ctx, r.formatKey("miners", "miner-block"), "blocksFound",
+	).Int64()
+	if err != nil || blocksFound != 1 {
+		t.Fatalf("blocksFound=%d err=%v; want 1", blocksFound, err)
 	}
 }

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"log"
 	"math/big"
 	"strconv"
@@ -39,6 +40,17 @@ func getHasher(network string) *etchash.Etchash {
 }
 
 func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, params []string) (bool, bool) {
+	if t == nil {
+		metrics.ShareOutcome(metrics.ShareStale)
+		return false, false
+	}
+	if len(params) != 3 ||
+		!noncePattern.MatchString(params[0]) ||
+		!hashPattern.MatchString(params[1]) ||
+		!hashPattern.MatchString(params[2]) {
+		metrics.ShareOutcome(metrics.ShareMalformed)
+		return false, false
+	}
 	verifier := getHasher(s.config.Network)
 	if verifier == nil {
 		return false, false
@@ -46,7 +58,11 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 	nonceHex := params[0]
 	hashNoNonce := params[1]
 	mixDigest := params[2]
-	nonce, _ := strconv.ParseUint(strings.Replace(nonceHex, "0x", "", -1), 16, 64)
+	nonce, err := strconv.ParseUint(strings.TrimPrefix(nonceHex, "0x"), 16, 64)
+	if err != nil {
+		metrics.ShareOutcome(metrics.ShareMalformed)
+		return false, false
+	}
 	shareDiff := s.config.Proxy.Difficulty
 
 	h, ok := t.headers[hashNoNonce]
@@ -78,18 +94,23 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 	}
 
 	if verifier.Verify(block) {
-		ok, err := s.rpc().SubmitBlock(params)
+		var ok bool
+		var err error
+		if t.upstream == nil {
+			err = errors.New("mining job has no source upstream")
+		} else {
+			ok, err = t.upstream.SubmitBlock(params)
+		}
 		if err != nil {
 			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitError).Inc()
 			log.Printf("Block submission failure at height %v for %v: %v", h.height, t.Header, err)
 		} else if !ok {
 			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitRejected).Inc()
 			log.Printf("Block rejected at height %v for %v", h.height, t.Header)
-			return false, false
 		} else {
 			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitAccepted).Inc()
 			s.fetchBlockTemplate()
-			exist, err := s.backend.WriteBlock(login, id, params, shareDiff, h.diff.Int64(), h.height, s.hashrateExpiration)
+			exist, err := s.backend.WriteBlock(login, id, params, shareDiff, new(big.Int).Set(h.diff), h.height, s.hashrateExpiration)
 			if exist {
 				metrics.ShareOutcome(metrics.ShareDuplicate)
 				return true, false
@@ -101,16 +122,17 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 			}
 			metrics.BlocksFound.Inc()
 			log.Printf("Block found by miner %v@%v at height %d", login, ip, h.height)
+			metrics.ShareOutcome(metrics.ShareValid)
+			return false, true
 		}
-	} else {
-		exist, err := s.backend.WriteShare(login, id, params, shareDiff, h.height, s.hashrateExpiration)
-		if exist {
-			metrics.ShareOutcome(metrics.ShareDuplicate)
-			return true, false
-		}
-		if err != nil {
-			log.Println("Failed to insert share data into backend:", err)
-		}
+	}
+	exist, err := s.backend.WriteShare(login, id, params, shareDiff, h.height, s.hashrateExpiration)
+	if exist {
+		metrics.ShareOutcome(metrics.ShareDuplicate)
+		return true, false
+	}
+	if err != nil {
+		log.Println("Failed to insert share data into backend:", err)
 	}
 	metrics.ShareOutcome(metrics.ShareValid)
 	return false, true

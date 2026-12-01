@@ -32,7 +32,7 @@ type RedisClient struct {
 type BlockData struct {
 	Height         int64    `json:"height"`
 	Timestamp      int64    `json:"timestamp"`
-	Difficulty     int64    `json:"difficulty"`
+	Difficulty     *big.Int `json:"difficulty"`
 	TotalShares    int64    `json:"shares"`
 	Uncle          bool     `json:"uncle"`
 	UncleHeight    int64    `json:"uncleHeight"`
@@ -230,65 +230,116 @@ func (r *RedisClient) checkPoWExist(height uint64, params []string) (bool, error
 }
 
 func (r *RedisClient) WriteShare(login, id string, params []string, diff int64, height uint64, window time.Duration) (bool, error) {
-	exist, err := r.checkPoWExist(height, params)
-	if err != nil {
-		return false, err
-	}
-	// Duplicate share, (nonce, powHash, mixDigest) pair exist
-	if exist {
-		return true, nil
-	}
-	ms := util.MakeTimestamp()
-	ts := ms / 1000
+	powKey := r.formatKey("pow")
+	proof := strings.Join(params, ":")
 
-	_, err = r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
-		r.writeShare(tx, ms, ts, login, id, diff, window)
-		tx.HIncrBy(ctx, r.formatKey("stats"), "roundShares", diff)
-		return nil
-	})
-	return false, err
+	const maxRetries = 20
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		exist := false
+
+		if height > 8 {
+			if err := r.client.ZRemRangeByScore(ctx, powKey, "-inf", fmt.Sprint("(", height-8)).Err(); err != nil {
+				return false, err
+			}
+		}
+		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
+			_, err := tx.ZScore(ctx, powKey, proof).Result()
+			if err == nil {
+				exist = true
+				return nil
+			}
+			if err != redis.Nil {
+				return err
+			}
+
+			ms := util.MakeTimestamp()
+			ts := ms / 1000
+
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.ZAddNX(ctx, powKey, redis.Z{Score: float64(height), Member: proof})
+				r.writeShare(pipe, ms, ts, login, id, diff, window)
+				pipe.HIncrBy(ctx, r.formatKey("stats"), "roundShares", diff)
+				return nil
+			})
+			return err
+		}, powKey)
+
+		if err == redis.TxFailedErr {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		return exist, err
+	}
+
+	return false, fmt.Errorf("WriteShare: Redis transaction conflict after %d retries", maxRetries)
 }
 
-func (r *RedisClient) WriteBlock(login, id string, params []string, diff, roundDiff int64, height uint64, window time.Duration) (bool, error) {
-	exist, err := r.checkPoWExist(height, params)
-	if err != nil {
-		return false, err
+func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, roundDiff *big.Int, height uint64, window time.Duration) (bool, error) {
+	if roundDiff == nil || roundDiff.Sign() <= 0 {
+		return false, fmt.Errorf("invalid network difficulty")
 	}
-	// Duplicate share, (nonce, powHash, mixDigest) pair exist
-	if exist {
-		return true, nil
+	if len(params) == 0 {
+		return false, fmt.Errorf("missing proof parameters")
 	}
-	ms := util.MakeTimestamp()
-	ts := ms / 1000
 
-	// Approximate the round's total shares for the candidate's (display-only)
-	// shares field: read the round before the pipeline and add this share. The
-	// unlocker recomputes the exact reward denominator from the round hash, so
-	// this value never affects payouts. Computing it here lets the candidate be
-	// inserted inside the same transaction that renames the round, so a crash
-	// can't consume the round without recording the found block.
-	roundCurrent, err := r.client.HGetAll(ctx, r.formatKey("shares", "roundCurrent")).Result()
-	if err != nil {
-		return false, err
-	}
-	totalShares := diff
-	for _, v := range roundCurrent {
-		n, _ := strconv.ParseInt(v, 10, 64)
-		totalShares += n
-	}
-	candidate := join(strings.Join(params, ":"), ts, roundDiff, totalShares)
+	powKey := r.formatKey("pow")
+	roundKey := r.formatKey("shares", "roundCurrent")
+	proof := strings.Join(params, ":")
 
-	_, err = r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
-		r.writeShare(tx, ms, ts, login, id, diff, window)
-		tx.HSet(ctx, r.formatKey("stats"), "lastBlockFound", strconv.FormatInt(ts, 10))
-		tx.HDel(ctx, r.formatKey("stats"), "roundShares")
-		tx.ZIncrBy(ctx, r.formatKey("finders"), 1, login)
-		tx.HIncrBy(ctx, r.formatKey("miners", login), "blocksFound", 1)
-		tx.Rename(ctx, r.formatKey("shares", "roundCurrent"), r.formatRound(int64(height), params[0]))
-		tx.ZAdd(ctx, r.formatKey("blocks", "candidates"), redis.Z{Score: float64(height), Member: candidate})
-		return nil
-	})
-	return false, err
+	const maxRetries = 20
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		exist := false
+
+		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
+			_, err := tx.ZScore(ctx, powKey, proof).Result()
+			if err == nil {
+				exist = true
+				return nil
+			}
+			if err != redis.Nil {
+				return err
+			}
+
+			roundCurrent, err := tx.HGetAll(ctx, roundKey).Result()
+			if err != nil {
+				return err
+			}
+
+			totalShares := diff
+			for _, v := range roundCurrent {
+				n, _ := strconv.ParseInt(v, 10, 64)
+				totalShares += n
+			}
+
+			ms := util.MakeTimestamp()
+			ts := ms / 1000
+			candidate := join(proof, ts, roundDiff, totalShares)
+
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				if height > 8 {
+					pipe.ZRemRangeByScore(ctx, powKey, "-inf", fmt.Sprint("(", height-8))
+				}
+				pipe.ZAddNX(ctx, powKey, redis.Z{Score: float64(height), Member: proof})
+				r.writeShare(pipe, ms, ts, login, id, diff, window)
+				pipe.HSet(ctx, r.formatKey("stats"), "lastBlockFound", strconv.FormatInt(ts, 10))
+				pipe.HDel(ctx, r.formatKey("stats"), "roundShares")
+				pipe.ZIncrBy(ctx, r.formatKey("finders"), 1, login)
+				pipe.HIncrBy(ctx, r.formatKey("miners", login), "blocksFound", 1)
+				pipe.Rename(ctx, roundKey, r.formatRound(int64(height), params[0]))
+				pipe.ZAdd(ctx, r.formatKey("blocks", "candidates"), redis.Z{Score: float64(height), Member: candidate})
+				return nil
+			})
+			return err
+		}, powKey, roundKey)
+
+		if err == redis.TxFailedErr {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		return exist, err
+	}
+
+	return false, fmt.Errorf("WriteBlock: Redis transaction conflict after %d retries", maxRetries)
 }
 
 func (r *RedisClient) writeShare(tx redis.Pipeliner, ms, ts int64, login, id string, diff int64, expire time.Duration) {
@@ -877,7 +928,11 @@ func (r *RedisClient) CollectLuckStats(windows []int) (map[string]interface{}, e
 			if block.Orphan {
 				orphans++
 			}
-			sharesDiff += float64(block.TotalShares) / float64(block.Difficulty)
+			if block.Difficulty != nil && block.Difficulty.Sign() > 0 && block.TotalShares >= 0 {
+				ratio := new(big.Rat).SetFrac(big.NewInt(block.TotalShares), block.Difficulty)
+				value, _ := ratio.Float64()
+				sharesDiff += value
+			}
 			total++
 		}
 		if total > 0 {
@@ -902,19 +957,38 @@ func (r *RedisClient) CollectLuckStats(windows []int) (map[string]interface{}, e
 
 func convertCandidateResults(raw *redis.ZSliceCmd) []*BlockData {
 	var result []*BlockData
+	if raw == nil {
+		return result
+	}
 	for _, v := range raw.Val() {
-		// "nonce:powHash:mixDigest:timestamp:diff:totalShares"
-		block := BlockData{}
-		block.Height = int64(v.Score)
-		block.RoundHeight = block.Height
-		fields := strings.Split(v.Member.(string), ":")
-		block.Nonce = fields[0]
-		block.PowHash = fields[1]
-		block.MixDigest = fields[2]
-		block.Timestamp, _ = strconv.ParseInt(fields[3], 10, 64)
-		block.Difficulty, _ = strconv.ParseInt(fields[4], 10, 64)
-		block.TotalShares, _ = strconv.ParseInt(fields[5], 10, 64)
-		block.candidateKey = v.Member.(string)
+		member, ok := v.Member.(string)
+		if !ok {
+			continue
+		}
+		fields := strings.Split(member, ":")
+		if len(fields) < 6 {
+			continue
+		}
+		difficulty, ok := new(big.Int).SetString(fields[4], 10)
+		if !ok || difficulty.Sign() <= 0 {
+			continue
+		}
+		timestamp, err1 := strconv.ParseInt(fields[3], 10, 64)
+		totalShares, err2 := strconv.ParseInt(fields[5], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		block := BlockData{
+			Height:       int64(v.Score),
+			RoundHeight:  int64(v.Score),
+			Nonce:        fields[0],
+			PowHash:      fields[1],
+			MixDigest:    fields[2],
+			Timestamp:    timestamp,
+			Difficulty:   difficulty,
+			TotalShares:  totalShares,
+			candidateKey: member,
+		}
 		result = append(result, &block)
 	}
 	return result
@@ -923,23 +997,44 @@ func convertCandidateResults(raw *redis.ZSliceCmd) []*BlockData {
 func convertBlockResults(rows ...*redis.ZSliceCmd) []*BlockData {
 	var result []*BlockData
 	for _, row := range rows {
+		if row == nil {
+			continue
+		}
 		for _, v := range row.Val() {
-			// "uncleHeight:orphan:nonce:blockHash:timestamp:diff:totalShares:rewardInWei"
-			block := BlockData{}
-			block.Height = int64(v.Score)
-			block.RoundHeight = block.Height
-			fields := strings.Split(v.Member.(string), ":")
-			block.UncleHeight, _ = strconv.ParseInt(fields[0], 10, 64)
-			block.Uncle = block.UncleHeight > 0
-			block.Orphan, _ = strconv.ParseBool(fields[1])
-			block.Nonce = fields[2]
-			block.Hash = fields[3]
-			block.Timestamp, _ = strconv.ParseInt(fields[4], 10, 64)
-			block.Difficulty, _ = strconv.ParseInt(fields[5], 10, 64)
-			block.TotalShares, _ = strconv.ParseInt(fields[6], 10, 64)
-			block.RewardString = fields[7]
-			block.ImmatureReward = fields[7]
-			block.immatureKey = v.Member.(string)
+			member, ok := v.Member.(string)
+			if !ok {
+				continue
+			}
+			fields := strings.Split(member, ":")
+			if len(fields) < 8 {
+				continue
+			}
+			difficulty, ok := new(big.Int).SetString(fields[5], 10)
+			if !ok || difficulty.Sign() <= 0 {
+				continue
+			}
+			uncleHeight, err1 := strconv.ParseInt(fields[0], 10, 64)
+			orphan, err2 := strconv.ParseBool(fields[1])
+			timestamp, err3 := strconv.ParseInt(fields[4], 10, 64)
+			totalShares, err4 := strconv.ParseInt(fields[6], 10, 64)
+			if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+				continue
+			}
+			block := BlockData{
+				Height:         int64(v.Score),
+				RoundHeight:    int64(v.Score),
+				UncleHeight:    uncleHeight,
+				Uncle:          uncleHeight > 0,
+				Orphan:         orphan,
+				Nonce:          fields[2],
+				Hash:           fields[3],
+				Timestamp:      timestamp,
+				Difficulty:     difficulty,
+				TotalShares:    totalShares,
+				RewardString:   fields[7],
+				ImmatureReward: fields[7],
+				immatureKey:    member,
+			}
 			result = append(result, &block)
 		}
 	}
