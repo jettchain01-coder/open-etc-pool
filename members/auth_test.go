@@ -23,6 +23,28 @@ func TestPasswordHashAndVerify(t *testing.T) {
 	}
 }
 
+func TestHashPasswordWithConfig(t *testing.T) {
+	cfg := validTestConfig()
+	password := "Midnight-Configured-Password-2026!"
+
+	hash, err := hashPasswordWithConfig(password, cfg)
+	if err != nil {
+		t.Fatalf("configured hashing failed: %v", err)
+	}
+
+	if !verifyPassword(password, hash) {
+		t.Fatal("configured password hash could not be verified")
+	}
+
+	if verifyPassword("Wrong-Password-2026!", hash) {
+		t.Fatal("incorrect password was accepted")
+	}
+
+	if _, err := hashPasswordWithConfig("short", cfg); err == nil {
+		t.Fatal("short password was accepted")
+	}
+}
+
 func TestPasswordLengthValidation(t *testing.T) {
 	if _, err := hashPassword("short"); err == nil {
 		t.Fatal("expected short password to be rejected")

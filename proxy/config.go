@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"github.com/etclabscore/open-etc-pool/api"
+	"github.com/etclabscore/open-etc-pool/members"
 	"github.com/etclabscore/open-etc-pool/payouts"
 	"github.com/etclabscore/open-etc-pool/policy"
 	"github.com/etclabscore/open-etc-pool/storage"
@@ -9,6 +10,7 @@ import (
 
 type Config struct {
 	Name                  string        `json:"name"`
+	BlockJournalPath      string        `json:"blockJournalPath"`
 	Proxy                 Proxy         `json:"proxy"`
 	Api                   api.ApiConfig `json:"api"`
 	Upstream              []Upstream    `json:"upstream"`
@@ -22,8 +24,8 @@ type Config struct {
 
 	BlockUnlocker payouts.UnlockerConfig `json:"unlocker"`
 	Payouts       payouts.PayoutsConfig  `json:"payouts"`
-
-	Metrics MetricsConfig `json:"metrics"`
+	Members       members.Config         `json:"members"`
+	Metrics       MetricsConfig          `json:"metrics"`
 }
 
 type MetricsConfig struct {

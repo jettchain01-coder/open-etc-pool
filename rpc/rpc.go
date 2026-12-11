@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,8 @@ type RPCClient struct {
 type GetBlockReply struct {
 	Number       string   `json:"number"`
 	Hash         string   `json:"hash"`
+	ParentHash   string   `json:"parentHash"`
+	MixHash      string   `json:"mixHash"`
 	Nonce        string   `json:"nonce"`
 	Miner        string   `json:"miner"`
 	Difficulty   string   `json:"difficulty"`
@@ -49,10 +53,11 @@ type GetBlockReplyPart struct {
 const receiptStatusSuccessful = "0x1"
 
 type TxReceipt struct {
-	TxHash    string `json:"transactionHash"`
-	GasUsed   string `json:"gasUsed"`
-	BlockHash string `json:"blockHash"`
-	Status    string `json:"status"`
+	TxHash      string `json:"transactionHash"`
+	GasUsed     string `json:"gasUsed"`
+	BlockHash   string `json:"blockHash"`
+	BlockNumber string `json:"blockNumber"`
+	Status      string `json:"status"`
 }
 
 func (r *TxReceipt) Confirmed() bool {
@@ -97,8 +102,50 @@ func (r *RPCClient) GetWork() ([]string, error) {
 		return nil, errors.New("eth_getWork returned no result")
 	}
 	var reply []string
-	err = json.Unmarshal(*rpcResp.Result, &reply)
-	return reply, err
+	if err := json.Unmarshal(*rpcResp.Result, &reply); err != nil {
+		r.markSick()
+		return nil, fmt.Errorf("invalid eth_getWork response: %w", err)
+	}
+	if len(reply) < 3 {
+		r.markSick()
+		return nil, errors.New("eth_getWork returned fewer than three work fields")
+	}
+	for i, field := range reply[:3] {
+		if len(field) != 66 || !strings.HasPrefix(field, "0x") {
+			r.markSick()
+			return nil, fmt.Errorf("eth_getWork field %d must be a 32-byte 0x-prefixed hash", i)
+		}
+		decoded, err := hexutil.Decode(field)
+		if err != nil || len(decoded) != 32 {
+			r.markSick()
+			return nil, fmt.Errorf("eth_getWork field %d is not a valid 32-byte hexadecimal value", i)
+		}
+	}
+	return reply, nil
+}
+
+func (r *RPCClient) GetBlockNumber() (uint64, error) {
+	rpcResp, err := r.doPost(r.Url, "eth_blockNumber", []interface{}{})
+	if err != nil {
+		return 0, err
+	}
+	if rpcResp.Result == nil {
+		return 0, errors.New("eth_blockNumber returned no result")
+	}
+
+	var reply string
+	if err := json.Unmarshal(*rpcResp.Result, &reply); err != nil {
+		return 0, fmt.Errorf("invalid eth_blockNumber response: %w", err)
+	}
+	if !strings.HasPrefix(reply, "0x") || len(reply) <= 2 {
+		return 0, fmt.Errorf("invalid eth_blockNumber quantity: %q", reply)
+	}
+
+	height, err := strconv.ParseUint(strings.TrimPrefix(reply, "0x"), 16, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid eth_blockNumber quantity %q: %w", reply, err)
+	}
+	return height, nil
 }
 
 func (r *RPCClient) GetPendingBlock() (*GetBlockReplyPart, error) {
@@ -290,6 +337,11 @@ func (r *RPCClient) doPost(url string, method string, params interface{}) (*JSON
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		r.markSick()
+		return nil, fmt.Errorf("RPC HTTP status: %s", resp.Status)
+	}
+
 	var rpcResp *JSONRpcResp
 	err = json.NewDecoder(resp.Body).Decode(&rpcResp)
 	if err != nil {
@@ -301,6 +353,10 @@ func (r *RPCClient) doPost(url string, method string, params interface{}) (*JSON
 	if rpcResp == nil {
 		r.markSick()
 		return nil, errors.New("empty rpc response")
+	}
+	if rpcResp.Id == nil || string(bytes.TrimSpace(*rpcResp.Id)) != "0" {
+		r.markSick()
+		return nil, fmt.Errorf("invalid JSON-RPC response ID: expected 0")
 	}
 	if rpcResp.Error != nil {
 		r.markSick()
@@ -351,4 +407,94 @@ func (r *RPCClient) markAlive() {
 		r.successRate = 0
 	}
 	r.Unlock()
+}
+
+// GetChainID returns the numeric chain ID reported by the upstream node.
+func (r *RPCClient) GetChainID() (uint64, error) {
+	resp, err := r.doPost(r.Url, "eth_chainId", []string{})
+	if err != nil {
+		return 0, fmt.Errorf("eth_chainId request failed: %w", err)
+	}
+	if resp.Result == nil {
+		return 0, errors.New("eth_chainId returned no result")
+	}
+
+	var value string
+	if err := json.Unmarshal(*resp.Result, &value); err != nil {
+		return 0, fmt.Errorf("invalid eth_chainId result: %w", err)
+	}
+	if !strings.HasPrefix(value, "0x") {
+		return 0, fmt.Errorf("invalid chain ID format: %q", value)
+	}
+
+	id, err := strconv.ParseUint(strings.TrimPrefix(value, "0x"), 16, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid chain ID %q: %w", value, err)
+	}
+	return id, nil
+}
+
+// VerifyNetwork rejects an RPC endpoint that belongs to a different network.
+func (r *RPCClient) VerifyNetwork(network string) error {
+	var expected uint64
+
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "classic":
+		expected = 61
+	case "mordor":
+		expected = 63
+	default:
+		return fmt.Errorf("unsupported network %q: expected classic or mordor", network)
+	}
+
+	actual, err := r.GetChainID()
+	if err != nil {
+		return err
+	}
+	if actual != expected {
+		return fmt.Errorf(
+			"wrong network: endpoint %s reports chain ID %d, expected %d for %s",
+			r.Name, actual, expected, network,
+		)
+	}
+	return nil
+}
+
+// IsTransportError reports whether an RPC request failed because the
+// endpoint could not be reached or the network request timed out.
+func IsTransportError(err error) bool {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+// TxReceiptOutcome distinguishes verified transaction results from uncertainty.
+type TxReceiptOutcome uint8
+
+const (
+	TxReceiptUnknown TxReceiptOutcome = iota
+	TxReceiptSucceeded
+	TxReceiptFailed
+)
+
+// Outcome requires a complete mined receipt and an explicit status.
+// Missing fields or an unrecognized status are never treated as success.
+func (r *TxReceipt) Outcome() TxReceiptOutcome {
+	if r == nil || strings.TrimSpace(r.TxHash) == "" ||
+		strings.TrimSpace(r.BlockHash) == "" ||
+		strings.TrimSpace(r.BlockNumber) == "" {
+		return TxReceiptUnknown
+	}
+
+	switch strings.ToLower(strings.TrimSpace(r.Status)) {
+	case "0x1":
+		return TxReceiptSucceeded
+	case "0x0":
+		return TxReceiptFailed
+	default:
+		return TxReceiptUnknown
+	}
 }

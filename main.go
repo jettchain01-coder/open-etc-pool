@@ -89,10 +89,21 @@ func main() {
 	metrics.SetBuildInfo(version)
 
 	readConfig(&cfg)
+	if err := cfg.Members.Validate(); err != nil {
+		log.Fatalf("Invalid members configuration: %v", err)
+	}
+	if cfg.BlockUnlocker.Enabled {
+		if err := cfg.BlockUnlocker.Validate(); err != nil {
+			log.Fatalf("Invalid block unlocker configuration: %v", err)
+		}
+	}
 	if cfg.Payouts.Enabled {
 		if err := cfg.Payouts.Validate(); err != nil {
 			log.Fatalf("Invalid payouts configuration: %v", err)
 		}
+	}
+	if err := verifyConfiguredNetworks(); err != nil {
+		log.Fatalf("RPC network preflight failed: %v", err)
 	}
 
 	if cfg.Threads > 0 {

@@ -21,6 +21,8 @@ func TestPayoutConfigValidation(t *testing.T) {
 		change func(*PayoutsConfig)
 	}{
 		{"invalid funding address", func(c *PayoutsConfig) { c.Address = "0x0" }},
+		{"zero confirmation depth", func(c *PayoutsConfig) { v := int64(0); c.ConfirmationDepth = &v }},
+		{"negative confirmation depth", func(c *PayoutsConfig) { v := int64(-1); c.ConfirmationDepth = &v }},
 		{"zero threshold", func(c *PayoutsConfig) { c.Threshold = 0 }},
 		{"negative threshold", func(c *PayoutsConfig) { c.Threshold = -1 }},
 		{"zero peer requirement", func(c *PayoutsConfig) { c.RequirePeers = 0 }},
@@ -57,5 +59,24 @@ func TestPayoutConfigAutoGasDoesNotRequireManualGas(t *testing.T) {
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("automatic gas configuration rejected: %v", err)
+	}
+}
+
+func TestPayoutConfigConfirmationDepthDefault(t *testing.T) {
+	cfg := validPayoutConfig()
+	if got := cfg.EffectiveConfirmationDepth(); got != DefaultConfirmationDepth {
+		t.Fatalf("default confirmation depth = %d, want %d", got, DefaultConfirmationDepth)
+	}
+}
+
+func TestPayoutConfigAcceptsExplicitConfirmationDepth(t *testing.T) {
+	cfg := validPayoutConfig()
+	depth := int64(20)
+	cfg.ConfirmationDepth = &depth
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid confirmation depth rejected: %v", err)
+	}
+	if got := cfg.EffectiveConfirmationDepth(); got != depth {
+		t.Fatalf("effective confirmation depth = %d, want %d", got, depth)
 	}
 }

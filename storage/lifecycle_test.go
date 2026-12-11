@@ -151,6 +151,12 @@ func TestBlockOrphan(t *testing.T) {
 	if err := r.WriteOrphan(imblock); err != nil {
 		t.Fatalf("WriteOrphan error: %v", err)
 	}
+	if !imblock.Orphan {
+		t.Fatal("WriteOrphan did not mark the block as orphaned")
+	}
+	if _, err := r.client.ZScore(ctx, r.formatKey("blocks", "matured"), imblock.key()).Result(); err != nil {
+		t.Fatalf("orphan record missing from finalized block history: %v", err)
+	}
 	if got := minerImmature(t, "0xcc"); got != 0 {
 		t.Errorf("immature after orphan = %d, want 0", got)
 	}
@@ -204,5 +210,294 @@ func TestGetMinerStatsShape(t *testing.T) {
 	}
 	if stats["roundShares"].(int64) != 100 {
 		t.Errorf("roundShares = %v, want 100", stats["roundShares"])
+	}
+}
+
+func TestWritePendingOrphansStagesWithoutCredit(t *testing.T) {
+	reset()
+
+	r.WriteShare("0xdd", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 600, 0)
+	r.WriteBlock("0xdd", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 600, 0)
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil {
+		t.Fatalf("GetCandidates error: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("want 1 candidate, got %d", len(candidates))
+	}
+
+	block := candidates[0]
+	block.Hash = "0xpendingorphan"
+
+	if err := r.WritePendingOrphans(candidates); err != nil {
+		t.Fatalf("WritePendingOrphans error: %v", err)
+	}
+
+	remaining, err := r.GetCandidates(1000)
+	if err != nil {
+		t.Fatalf("GetCandidates after staging: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("candidate should be removed, got %d", len(remaining))
+	}
+
+	immature, err := r.GetImmatureBlocks(1000)
+	if err != nil {
+		t.Fatalf("GetImmatureBlocks error: %v", err)
+	}
+	if len(immature) != 1 {
+		t.Fatalf("want 1 staged immature block, got %d", len(immature))
+	}
+
+	if got := minerImmature(t, "0xdd"); got != 0 {
+		t.Errorf("staging must not credit immature earnings: got %d", got)
+	}
+	if balance, err := r.GetBalance("0xdd"); err != nil {
+		t.Fatalf("GetBalance error: %v", err)
+	} else if balance != 0 {
+		t.Errorf("staging must not credit spendable balance: got %d", balance)
+	}
+}
+
+func TestWriteMaturedBlockDoesNotDoubleCredit(t *testing.T) {
+	reset()
+
+	r.WriteShare("0xee", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 700, 0)
+	r.WriteBlock("0xee", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 700, 0)
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("expected one candidate, got %d, err=%v", len(candidates), err)
+	}
+
+	block := candidates[0]
+	block.Hash = "0xdoublecredit"
+	block.Reward = big.NewInt(1000000000000000000)
+	rewards := map[string]int64{"0xee": 100}
+
+	if err := r.WriteImmatureBlock(block, rewards); err != nil {
+		t.Fatalf("WriteImmatureBlock error: %v", err)
+	}
+
+	immature, err := r.GetImmatureBlocks(1000)
+	if err != nil || len(immature) != 1 {
+		t.Fatalf("expected one immature block, got %d, err=%v", len(immature), err)
+	}
+
+	matured := immature[0]
+	matured.Reward = block.Reward
+
+	if err := r.WriteMaturedBlock(matured, rewards); err != nil {
+		t.Fatalf("first WriteMaturedBlock error: %v", err)
+	}
+	firstBalance, err := r.GetBalance("0xee")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.WriteMaturedBlock(matured, rewards); err != nil {
+		t.Fatalf("second WriteMaturedBlock error: %v", err)
+	}
+	secondBalance, err := r.GetBalance("0xee")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if firstBalance != 100 {
+		t.Fatalf("first balance = %d, want 100", firstBalance)
+	}
+	if secondBalance != firstBalance {
+		t.Errorf("duplicate maturation changed balance: first=%d second=%d", firstBalance, secondBalance)
+	}
+}
+
+func TestWriteOrphanDoesNotDoubleProcess(t *testing.T) {
+	reset()
+
+	r.WriteShare("0xff", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 800, 0)
+	r.WriteBlock("0xff", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 800, 0)
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("expected one candidate, got %d, err=%v", len(candidates), err)
+	}
+
+	block := candidates[0]
+	block.Hash = "0xduplicateorphan"
+	block.Reward = big.NewInt(1000000000000000000)
+
+	if err := r.WriteImmatureBlock(block, map[string]int64{"0xff": 80}); err != nil {
+		t.Fatalf("WriteImmatureBlock error: %v", err)
+	}
+
+	immature, err := r.GetImmatureBlocks(1000)
+	if err != nil || len(immature) != 1 {
+		t.Fatalf("expected one immature block, got %d, err=%v", len(immature), err)
+	}
+
+	orphan := immature[0]
+
+	if err := r.WriteOrphan(orphan); err != nil {
+		t.Fatalf("first WriteOrphan error: %v", err)
+	}
+
+	firstImmature := minerImmature(t, "0xff")
+	firstBalance, err := r.GetBalance("0xff")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.WriteOrphan(orphan); err != nil {
+		t.Fatalf("second WriteOrphan error: %v", err)
+	}
+
+	secondImmature := minerImmature(t, "0xff")
+	secondBalance, err := r.GetBalance("0xff")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if firstImmature != 0 || secondImmature != firstImmature {
+		t.Errorf("duplicate orphan changed immature credit: first=%d second=%d", firstImmature, secondImmature)
+	}
+	if firstBalance != 0 || secondBalance != firstBalance {
+		t.Errorf("orphan changed spendable balance: first=%d second=%d", firstBalance, secondBalance)
+	}
+}
+
+func TestWriteImmatureRejectsNegativeRewardWithoutMutation(t *testing.T) {
+	reset()
+	r.WriteBlock("0xaa", "rig1", []string{"0x10", "0xpow10", "0xmix10"}, 10, big.NewInt(5000), 910, 0)
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("candidates = %d, err=%v", len(candidates), err)
+	}
+	if err := r.WriteImmatureBlock(candidates[0], map[string]int64{"0xaa": -1}); err == nil {
+		t.Fatal("negative immature reward must be rejected")
+	}
+	if got := minerImmature(t, "0xaa"); got != 0 {
+		t.Fatalf("immature balance mutated to %d after rejected reward", got)
+	}
+	if remaining, _ := r.GetCandidates(1000); len(remaining) != 1 {
+		t.Fatal("candidate must remain queued after rejected reward")
+	}
+}
+
+func TestWriteMaturedRejectsRewardLedgerMismatch(t *testing.T) {
+	reset()
+	r.WriteBlock("0xaa", "rig1", []string{"0x11", "0xpow11", "0xmix11"}, 10, big.NewInt(5000), 911, 0)
+	candidates, _ := r.GetCandidates(1000)
+	if len(candidates) != 1 {
+		t.Fatal("expected one candidate")
+	}
+	block := candidates[0]
+	block.Hash = "0xblock11"
+	block.Reward = big.NewInt(1000000000000000000)
+	if err := r.WriteImmatureBlock(block, map[string]int64{"0xaa": 10}); err != nil {
+		t.Fatal(err)
+	}
+	immature, _ := r.GetImmatureBlocks(1000)
+	if len(immature) != 1 {
+		t.Fatal("expected one immature block")
+	}
+	immature[0].Reward = block.Reward
+	if err := r.WriteMaturedBlock(immature[0], map[string]int64{"0xaa": 9}); err == nil {
+		t.Fatal("mismatched reward ledger must be rejected")
+	}
+	if balance, _ := r.GetBalance("0xaa"); balance != 0 {
+		t.Fatalf("balance = %d after rejected maturity, want 0", balance)
+	}
+	if got := minerImmature(t, "0xaa"); got != 10 {
+		t.Fatalf("immature = %d after rejected maturity, want 10", got)
+	}
+}
+
+func TestWritePendingOrphansRetryIsIdempotent(t *testing.T) {
+	reset()
+	r.WriteShare("0xdf", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 800, 0)
+	r.WriteBlock("0xdf", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 800, 0)
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("expected one candidate, got %d, err=%v", len(candidates), err)
+	}
+	candidates[0].Hash = "0xretry-idempotent"
+
+	if err := r.WritePendingOrphans(candidates); err != nil {
+		t.Fatalf("first staging failed: %v", err)
+	}
+	if err := r.WritePendingOrphans(candidates); err != nil {
+		t.Fatalf("repeat staging failed: %v", err)
+	}
+
+	remaining, err := r.GetCandidates(1000)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected candidate queue empty, got %d, err=%v", len(remaining), err)
+	}
+	immature, err := r.GetImmatureBlocks(1000)
+	if err != nil || len(immature) != 1 {
+		t.Fatalf("expected exactly one immature record, got %d, err=%v", len(immature), err)
+	}
+	if !immature[0].Orphan {
+		t.Fatal("staged record is not marked orphan")
+	}
+	if got := minerImmature(t, "0xdf"); got != 0 {
+		t.Fatalf("orphan staging credited immature earnings: %d", got)
+	}
+	balance, err := r.GetBalance("0xdf")
+	if err != nil || balance != 0 {
+		t.Fatalf("orphan staging changed spendable balance: %d, err=%v", balance, err)
+	}
+}
+
+func TestWritePendingOrphansMissingRoundKeyCanRetry(t *testing.T) {
+	reset()
+	r.WriteShare("0xde", "rig1", []string{"0x1", "0xp1", "0xm1"}, 60, 700, 0)
+	r.WriteBlock("0xde", "rig1", []string{"0x2", "0xp2", "0xm2"}, 40, big.NewInt(5000), 700, 0)
+
+	candidates, err := r.GetCandidates(1000)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("expected one candidate, got %d, err=%v", len(candidates), err)
+	}
+
+	block := candidates[0]
+	block.Hash = "0xretry-missing-round"
+	block.Height = block.RoundHeight + 1
+	sourceRound := r.formatRound(block.RoundHeight, block.Nonce)
+
+	if err := r.client.Del(ctx, sourceRound).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WritePendingOrphans(candidates); err == nil {
+		t.Fatal("expected error for missing round-share key")
+	}
+
+	remaining, err := r.GetCandidates(1000)
+	if err != nil || len(remaining) != 1 {
+		t.Fatalf("failed staging removed candidate: got %d, err=%v", len(remaining), err)
+	}
+	immature, err := r.GetImmatureBlocks(1000)
+	if err != nil || len(immature) != 0 {
+		t.Fatalf("failed staging created immature record: got %d, err=%v", len(immature), err)
+	}
+
+	if err := r.client.HSet(ctx, sourceRound, "0xde", "100").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WritePendingOrphans(candidates); err != nil {
+		t.Fatalf("retry after restoring round-share key failed: %v", err)
+	}
+
+	remaining, err = r.GetCandidates(1000)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("candidate remains after successful retry: got %d, err=%v", len(remaining), err)
+	}
+	immature, err = r.GetImmatureBlocks(1000)
+	if err != nil || len(immature) != 1 {
+		t.Fatalf("expected one staged orphan, got %d, err=%v", len(immature), err)
+	}
+	if !immature[0].Orphan {
+		t.Fatal("retried record is not marked orphan")
 	}
 }

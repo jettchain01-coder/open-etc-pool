@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,6 +60,10 @@ func mineShare(t *testing.T, nonce uint64) (nonceHex, mixHex string) {
 // A huge target (e2eWorkTarget) yields shares only; a tiny difficulty (0xff..ff
 // target) makes a valid share also a valid block.
 func startMetricsMock(target string, submitMode ...string) *httptest.Server {
+	return startMetricsMockWithHook(target, nil, submitMode...)
+}
+
+func startMetricsMockWithHook(target string, onSubmit func(), submitMode ...string) *httptest.Server {
 	mode := "accepted"
 	if len(submitMode) > 0 {
 		mode = submitMode[0]
@@ -70,6 +75,10 @@ func startMetricsMock(target string, submitMode ...string) *httptest.Server {
 		}
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &req)
+
+		if req.Method == "eth_submitWork" && onSubmit != nil {
+			onSubmit()
+		}
 
 		if req.Method == "eth_submitWork" && mode == "error" {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -96,6 +105,10 @@ func startMetricsMock(target string, submitMode ...string) *httptest.Server {
 	}))
 }
 func newMetricsProxy(t *testing.T, coin, target string, submitMode ...string) (*ProxyServer, *BlockTemplate) {
+	return newMetricsProxyWithHook(t, coin, target, nil, submitMode...)
+}
+
+func newMetricsProxyWithHook(t *testing.T, coin, target string, onSubmit func(), submitMode ...string) (*ProxyServer, *BlockTemplate) {
 	t.Helper()
 	backend := storage.NewRedisClient(&storage.Config{Endpoint: "127.0.0.1:6379"}, coin)
 	if _, err := backend.Check(); err != nil {
@@ -103,10 +116,11 @@ func newMetricsProxy(t *testing.T, coin, target string, submitMode ...string) (*
 	}
 	flushKeys(backend, coin)
 
-	node := startMetricsMock(target, submitMode...)
+	node := startMetricsMockWithHook(target, onSubmit, submitMode...)
 	t.Cleanup(node.Close)
 
 	cfg := e2eConfig(node.URL)
+	cfg.BlockJournalPath = filepath.Join(t.TempDir(), "block-journal.jsonl")
 	cfg.Coin = coin
 	cfg.Proxy.Stratum.Enabled = false // no listeners needed; call processShare directly
 	proxy := NewProxy(cfg, backend)
@@ -181,12 +195,16 @@ func assertFailedBlockSubmissionCreditsShare(t *testing.T, coin, mode, status st
 		[]string{nonce, e2eHeader, mix},
 	)
 
-	if exist || !valid {
-		t.Fatalf("processShare = (exist=%v, valid=%v), want (false, true)", exist, valid)
+	wantValid := mode == "rejected"
+	if exist || valid != wantValid {
+		t.Fatalf("processShare = (exist=%v, valid=%v), want (false, %v)", exist, valid, wantValid)
 	}
-
-	if got := shareCount(metrics.ShareValid) - beforeValid; got != 1 {
-		t.Fatalf("valid share counter delta = %v, want 1", got)
+	wantValidDelta := float64(0)
+	if wantValid {
+		wantValidDelta = 1
+	}
+	if got := shareCount(metrics.ShareValid) - beforeValid; got != wantValidDelta {
+		t.Fatalf("valid share counter delta = %v, want %v", got, wantValidDelta)
 	}
 
 	if got := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(status)) - beforeSubmission; got != 1 {
@@ -196,11 +214,12 @@ func assertFailedBlockSubmissionCreditsShare(t *testing.T, coin, mode, status st
 	credited, err := proxy.backend.Client().HGet(
 		context.Background(), coin+":shares:roundCurrent", e2eLogin,
 	).Int64()
-	if err != nil {
-		t.Fatalf("could not read credited share from Redis: %v", err)
-	}
-	if credited != 1 {
-		t.Fatalf("credited round shares = %d, want 1", credited)
+	if wantValid {
+		if err != nil || credited != 1 {
+			t.Fatalf("credited round shares = %d, err=%v; want 1", credited, err)
+		}
+	} else if err == nil || credited != 0 {
+		t.Fatalf("ambiguous submission must not enter round accounting: shares=%d err=%v", credited, err)
 	}
 }
 
@@ -210,8 +229,169 @@ func TestRejectedBlockSubmissionStillCreditsShare(t *testing.T) {
 	)
 }
 
-func TestBlockSubmissionErrorStillCreditsShare(t *testing.T) {
+func TestAmbiguousBlockSubmissionIsNotCreditedAsShare(t *testing.T) {
 	assertFailedBlockSubmissionCreditsShare(
 		t, "testmetricserror", "error", metrics.SubmitError,
 	)
+}
+
+func TestRejectedBlockJournalFailureFailsClosed(t *testing.T) {
+	const coin = "testrejectjournalfailure"
+	var proxy *ProxyServer
+
+	onSubmit := func() {
+		if proxy == nil || proxy.blockJournal == nil || proxy.blockJournal.file == nil {
+			panic("block journal was not initialized before submission")
+		}
+		if err := proxy.blockJournal.file.Close(); err != nil {
+			panic(err)
+		}
+	}
+
+	easyTarget := "0x" + strings.Repeat("f", 64)
+	proxy, tpl := newMetricsProxyWithHook(t, coin, easyTarget, onSubmit, "rejected")
+
+	beforeValid := shareCount(metrics.ShareValid)
+	beforeBackendError := shareCount(metrics.ShareBackendError)
+	beforeRejected := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(metrics.SubmitRejected))
+
+	nonce, mix := mineShare(t, 23)
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, []string{nonce, e2eHeader, mix})
+	if exist || valid {
+		t.Fatalf("processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareValid) - beforeValid; got != 0 {
+		t.Fatalf("valid share delta = %v, want 0", got)
+	}
+	if got := shareCount(metrics.ShareBackendError) - beforeBackendError; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(metrics.BlockSubmissions.WithLabelValues(metrics.SubmitRejected)) - beforeRejected; got != 1 {
+		t.Fatalf("rejected submission delta = %v, want 1", got)
+	}
+	if !proxy.blockRecoveryBlocked.Load() {
+		t.Fatal("recovery lock was not activated after rejected-state journal failure")
+	}
+
+	_, err := proxy.backend.Client().HGet(context.Background(), coin+":shares:roundCurrent", e2eLogin).Int64()
+	if err == nil {
+		t.Fatal("share was incorrectly credited to roundCurrent")
+	}
+}
+
+func TestShareBackendFailureIsRejected(t *testing.T) {
+	proxy, tpl := newMetricsProxy(t, "testbackendfail", e2eWorkTarget)
+	proxy.backend = storage.NewRedisClient(&storage.Config{Endpoint: "127.0.0.1:1"}, "testbackendfail")
+
+	before := shareCount(metrics.ShareBackendError)
+	nonce, mix := mineShare(t, 20)
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, []string{nonce, e2eHeader, mix})
+
+	if exist || valid {
+		t.Fatalf("processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareBackendError) - before; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+}
+
+func TestAcceptedBlockBackendFailureIsNotCounted(t *testing.T) {
+	easyTarget := "0x" + strings.Repeat("f", 64)
+	proxy, tpl := newMetricsProxy(t, "testblockbackendfail", easyTarget)
+	proxy.backend = storage.NewRedisClient(&storage.Config{Endpoint: "127.0.0.1:1"}, "testblockbackendfail")
+
+	beforeErrors := shareCount(metrics.ShareBackendError)
+	beforeBlocks := testutil.ToFloat64(metrics.BlocksFound)
+
+	nonce, mix := mineShare(t, 21)
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, []string{nonce, e2eHeader, mix})
+
+	if exist || valid {
+		t.Fatalf("processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareBackendError) - beforeErrors; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(metrics.BlocksFound) - beforeBlocks; got != 0 {
+		t.Fatalf("blocks found delta = %v, want 0", got)
+	}
+}
+
+func TestRecoveryLockRejectsShareWithoutCredit(t *testing.T) {
+	const coin = "testrecoverylock"
+	proxy, tpl := newMetricsProxy(t, coin, e2eWorkTarget)
+	proxy.blockRecoveryBlocked.Store(true)
+	beforeErrors := shareCount(metrics.ShareBackendError)
+	beforeValid := shareCount(metrics.ShareValid)
+	nonce, mix := mineShare(t, 22)
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, []string{nonce, e2eHeader, mix})
+	if exist || valid {
+		t.Fatalf("processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareBackendError) - beforeErrors; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+	if got := shareCount(metrics.ShareValid) - beforeValid; got != 0 {
+		t.Fatalf("valid share delta = %v, want 0", got)
+	}
+	_, err := proxy.backend.Client().HGet(context.Background(), coin+":shares:roundCurrent", e2eLogin).Int64()
+	if err == nil {
+		t.Fatal("recovery-locked share was incorrectly credited")
+	}
+}
+
+func failAccountedAppend(proxy *ProxyServer) {
+	proxy.blockJournal.appendHook = func(record blockJournalRecord) error {
+		if record.State == blockStateAccounted {
+			return fmt.Errorf("injected accounted append failure")
+		}
+		return nil
+	}
+}
+
+func TestAcceptedBlockFinalizationJournalFailureFailsClosed(t *testing.T) {
+	proxy, tpl := newMetricsProxy(t, "testacceptedfinalize", "0x"+strings.Repeat("f", 64))
+	failAccountedAppend(proxy)
+	beforeErrors := shareCount(metrics.ShareBackendError)
+	beforeValid := shareCount(metrics.ShareValid)
+	nonce, mix := mineShare(t, 23)
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, []string{nonce, e2eHeader, mix})
+	if exist || valid {
+		t.Fatalf("processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareBackendError) - beforeErrors; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+	if got := shareCount(metrics.ShareValid) - beforeValid; got != 0 {
+		t.Fatalf("valid share delta = %v, want 0", got)
+	}
+	if !proxy.blockRecoveryBlocked.Load() {
+		t.Fatal("recovery lock was not set")
+	}
+}
+
+func TestDuplicateBlockFinalizationJournalFailureFailsClosed(t *testing.T) {
+	proxy, tpl := newMetricsProxy(t, "testduplicatefinalize", "0x"+strings.Repeat("f", 64))
+	nonce, mix := mineShare(t, 24)
+	params := []string{nonce, e2eHeader, mix}
+	exist, valid := proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, params)
+	if exist || !valid {
+		t.Fatalf("initial processShare = (%v, %v), want (false, true)", exist, valid)
+	}
+	failAccountedAppend(proxy)
+	beforeErrors := shareCount(metrics.ShareBackendError)
+	beforeDuplicates := shareCount(metrics.ShareDuplicate)
+	exist, valid = proxy.processShare(e2eLogin, "rig1", "127.0.0.1", tpl, params)
+	if exist || valid {
+		t.Fatalf("duplicate processShare = (%v, %v), want (false, false)", exist, valid)
+	}
+	if got := shareCount(metrics.ShareBackendError) - beforeErrors; got != 1 {
+		t.Fatalf("backend error delta = %v, want 1", got)
+	}
+	if got := shareCount(metrics.ShareDuplicate) - beforeDuplicates; got != 0 {
+		t.Fatalf("duplicate share delta = %v, want 0", got)
+	}
+	if !proxy.blockRecoveryBlocked.Load() {
+		t.Fatal("recovery lock was not set")
+	}
 }

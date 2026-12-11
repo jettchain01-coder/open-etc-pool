@@ -20,16 +20,28 @@ type fakePayerRPC struct {
 	receiptErr     error
 	txCountLatest  uint64
 	txCountPending uint64
+	blockNumber    uint64
+	blockNumberErr error
+	block          *rpc.GetBlockReply
+	blockErr       error
 	txCountErr     error
 }
 
-func (f *fakePayerRPC) GetPeerCount() (int64, error)         { return f.peers, nil }
-func (f *fakePayerRPC) Sign(from, s string) (string, error)  { return "0xsig", f.signErr }
+func (f *fakePayerRPC) GetPeerCount() (int64, error)          { return f.peers, nil }
+func (f *fakePayerRPC) Sign(from, s string) (string, error)   { return "0xsig", f.signErr }
 func (f *fakePayerRPC) GetBalance(a string) (*big.Int, error) { return f.poolBalance, f.poolBalanceErr }
 func (f *fakePayerRPC) SendTransaction(from, to, gas, gasPrice, value string, autoGas bool) (string, error) {
 	return "0xtxhash", f.sendTxErr
 }
-func (f *fakePayerRPC) GetTxReceipt(hash string) (*rpc.TxReceipt, error) { return f.receipt, f.receiptErr }
+func (f *fakePayerRPC) GetTxReceipt(hash string) (*rpc.TxReceipt, error) {
+	return f.receipt, f.receiptErr
+}
+func (f *fakePayerRPC) GetBlockNumber() (uint64, error) {
+	return f.blockNumber, f.blockNumberErr
+}
+func (f *fakePayerRPC) GetBlockByHeight(height int64) (*rpc.GetBlockReply, error) {
+	return f.block, f.blockErr
+}
 func (f *fakePayerRPC) GetTxCount(addr, tag string) (uint64, error) {
 	if f.txCountErr != nil {
 		return 0, f.txCountErr
@@ -86,7 +98,7 @@ func TestPayerRetriesOnPreMutationError(t *testing.T) {
 	fake := &fakePayerRPC{peers: 25, poolBalanceErr: errors.New("node unreachable")}
 	u := newTestPayer(t, fake)
 
-	u.process()
+	u.process(context.Background())
 
 	if u.halt {
 		t.Error("a pre-mutation RPC error must not halt payouts")
@@ -103,7 +115,7 @@ func TestPayerHaltsOnPostMutationError(t *testing.T) {
 	}
 	u := newTestPayer(t, fake)
 
-	u.process()
+	u.process(context.Background())
 
 	if !u.halt {
 		t.Error("a post-mutation error (SendTransaction) must halt payouts (safety latch)")

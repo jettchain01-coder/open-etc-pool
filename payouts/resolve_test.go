@@ -80,53 +80,44 @@ func TestResolvePayoutsClearsStuckLockWithNoPendingPayments(t *testing.T) {
 
 // A payout that never broadcast its tx (crash before/at send) leaves no tx hash;
 // the balance is safe to credit back.
+
 func TestResolvePayoutsCreditsBackWhenNeverBroadcast(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xbb", int64(500)
 	seedStuckPayout(t, backend, login, amount, "")
-
 	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend, rpc: &fakePayerRPC{}}
 	proc.resolvePayouts()
-
-	if bal, _ := backend.GetBalance(login); bal != amount {
-		t.Fatalf("balance = %d, want %d credited back", bal, amount)
+	if bal, _ := backend.GetBalance(login); bal != 0 {
+		t.Fatalf("balance = %d, want 0 while broadcast outcome is ambiguous", bal)
 	}
-	if p := backend.GetPendingPayments(); len(p) != 0 {
-		t.Fatalf("pending not cleared: %d", len(p))
+	if p := backend.GetPendingPayments(); len(p) != 1 {
+		t.Fatalf("pending count = %d, want 1", len(p))
 	}
-	if locked, _ := backend.IsPayoutsLocked(); locked {
-		t.Fatal("lock not cleared")
+	if locked, _ := backend.IsPayoutsLocked(); !locked {
+		t.Fatal("lock must remain held while payout outcome is ambiguous")
 	}
 }
 
-// A payout whose tx was already broadcast (tx hash recorded) must NOT be credited
-// back — that would double-pay. With the tx unverifiable/pending it is recorded
-// as paid.
 func TestResolvePayoutsDoesNotCreditBackAlreadyBroadcast(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xcc", int64(700)
 	seedStuckPayout(t, backend, login, amount, "0xdeadbeef")
-
-	// nil receipt: tx not yet mined / unverifiable -> treat as paid, don't credit back.
 	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend, rpc: &fakePayerRPC{receipt: nil}}
 	proc.resolvePayouts()
-
 	if bal, _ := backend.GetBalance(login); bal != 0 {
-		t.Fatalf("balance = %d, want 0 (an already-sent payout must not be credited back)", bal)
+		t.Fatalf("balance = %d, want 0", bal)
 	}
-	if paid := minerField(t, backend, login, "paid"); paid != amount {
-		t.Fatalf("paid = %d, want %d (payout recorded as paid)", paid, amount)
+	if paid := minerField(t, backend, login, "paid"); paid != 0 {
+		t.Fatalf("paid = %d, want 0 until canonical finality", paid)
 	}
-	if p := backend.GetPendingPayments(); len(p) != 0 {
-		t.Fatalf("pending not cleared: %d", len(p))
+	if p := backend.GetPendingPayments(); len(p) != 1 {
+		t.Fatalf("pending count = %d, want 1", len(p))
 	}
-	if locked, _ := backend.IsPayoutsLocked(); locked {
-		t.Fatal("lock not cleared")
+	if locked, _ := backend.IsPayoutsLocked(); !locked {
+		t.Fatal("lock must remain held while receipt is unavailable")
 	}
 }
 
-// With a recorded nonce, a payout whose nonce was mined is treated as paid (not
-// credited back) regardless of whether the tx hash made it to Redis.
 func TestResolvePayoutsPaidWhenNonceMined(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xe1", int64(500)
@@ -134,24 +125,22 @@ func TestResolvePayoutsPaidWhenNonceMined(t *testing.T) {
 	if err := backend.SetPendingPaymentNonce(login, amount, 5); err != nil {
 		t.Fatalf("SetPendingPaymentNonce: %v", err)
 	}
-	// nonce 5 mined (latest 6).
-	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend,
-		rpc: &fakePayerRPC{txCountLatest: 6, txCountPending: 6}}
+	proc := &PayoutsProcessor{
+		config: &PayoutsConfig{BgSave: false}, backend: backend,
+		rpc: &fakePayerRPC{txCountLatest: 6, txCountPending: 6},
+	}
 	proc.resolvePayouts()
-
-	if bal, _ := backend.GetBalance(login); bal != 0 {
-		t.Fatalf("balance = %d, want 0 (a mined nonce means paid)", bal)
+	if paid := minerField(t, backend, login, "paid"); paid != 0 {
+		t.Fatalf("paid = %d, want 0; nonce consumption alone is insufficient", paid)
 	}
-	if paid := minerField(t, backend, login, "paid"); paid != amount {
-		t.Fatalf("paid = %d, want %d", paid, amount)
+	if p := backend.GetPendingPayments(); len(p) != 1 {
+		t.Fatalf("pending count = %d, want 1", len(p))
 	}
-	if locked, _ := backend.IsPayoutsLocked(); locked {
-		t.Fatal("lock not cleared")
+	if locked, _ := backend.IsPayoutsLocked(); !locked {
+		t.Fatal("lock must remain held until receipt finality is verified")
 	}
 }
 
-// A recorded nonce that is neither mined nor pending means the payout never
-// broadcast, so the balance is credited back.
 func TestResolvePayoutsCreditsBackWhenNonceUnused(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xe2", int64(600)
@@ -159,21 +148,22 @@ func TestResolvePayoutsCreditsBackWhenNonceUnused(t *testing.T) {
 	if err := backend.SetPendingPaymentNonce(login, amount, 5); err != nil {
 		t.Fatalf("SetPendingPaymentNonce: %v", err)
 	}
-	// nonce 5 unused (latest 5, pending 5).
-	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend,
-		rpc: &fakePayerRPC{txCountLatest: 5, txCountPending: 5}}
-	proc.resolvePayouts()
-
-	if bal, _ := backend.GetBalance(login); bal != amount {
-		t.Fatalf("balance = %d, want %d credited back", bal, amount)
+	proc := &PayoutsProcessor{
+		config: &PayoutsConfig{BgSave: false}, backend: backend,
+		rpc: &fakePayerRPC{txCountLatest: 5, txCountPending: 5},
 	}
-	if locked, _ := backend.IsPayoutsLocked(); locked {
-		t.Fatal("lock not cleared")
+	proc.resolvePayouts()
+	if bal, _ := backend.GetBalance(login); bal != 0 {
+		t.Fatalf("balance = %d, want 0 while payout outcome remains ambiguous", bal)
+	}
+	if p := backend.GetPendingPayments(); len(p) != 1 {
+		t.Fatalf("pending count = %d, want 1", len(p))
+	}
+	if locked, _ := backend.IsPayoutsLocked(); !locked {
+		t.Fatal("lock must remain held while payout outcome is ambiguous")
 	}
 }
 
-// A payout still in the mempool at its nonce is left untouched (and the lock
-// held) for a later re-run, never credited back.
 func TestResolvePayoutsLeavesInMempoolPayout(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xe3", int64(700)
@@ -181,37 +171,68 @@ func TestResolvePayoutsLeavesInMempoolPayout(t *testing.T) {
 	if err := backend.SetPendingPaymentNonce(login, amount, 5); err != nil {
 		t.Fatalf("SetPendingPaymentNonce: %v", err)
 	}
-	// nonce 5 not mined (latest 5) but in the mempool (pending 6).
-	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend,
-		rpc: &fakePayerRPC{txCountLatest: 5, txCountPending: 6}}
+	proc := &PayoutsProcessor{
+		config: &PayoutsConfig{BgSave: false}, backend: backend,
+		rpc: &fakePayerRPC{txCountLatest: 5, txCountPending: 6},
+	}
 	proc.resolvePayouts()
-
 	if bal, _ := backend.GetBalance(login); bal != 0 {
-		t.Fatalf("balance = %d, want 0 (an in-mempool payout must not be credited back)", bal)
+		t.Fatalf("balance = %d, want 0", bal)
 	}
 	if p := backend.GetPendingPayments(); len(p) != 1 {
-		t.Fatalf("the pending payout should be left in place, got %d", len(p))
+		t.Fatalf("pending count = %d, want 1", len(p))
 	}
 	if locked, _ := backend.IsPayoutsLocked(); !locked {
-		t.Fatal("lock should be left held so the operator can re-run resolve")
+		t.Fatal("lock must remain held for unresolved payout")
 	}
 }
 
-// A payout whose tx was broadcast but provably reverted on-chain moved no value,
-// so the balance is credited back.
+func TestResolvePayoutsMarksCanonicalFinalizedSuccessPaid(t *testing.T) {
+	backend := resolveBackend(t)
+	const login, amount = "0xee", int64(950)
+	seedStuckPayout(t, backend, login, amount, "0xsuccess")
+	receipt := &rpc.TxReceipt{
+		TxHash: "0xsuccess", BlockHash: "0xblock",
+		BlockNumber: "0x64", Status: "0x1",
+	}
+	fake := &fakePayerRPC{
+		receipt: receipt, blockNumber: 111,
+		block: &rpc.GetBlockReply{Number: "0x64", Hash: "0xblock"},
+	}
+	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend, rpc: fake}
+	proc.resolvePayouts()
+	if paid := minerField(t, backend, login, "paid"); paid != amount {
+		t.Fatalf("paid = %d, want %d", paid, amount)
+	}
+	if p := backend.GetPendingPayments(); len(p) != 0 {
+		t.Fatalf("pending count = %d, want 0", len(p))
+	}
+	if locked, _ := backend.IsPayoutsLocked(); locked {
+		t.Fatal("lock should be cleared after finalized success")
+	}
+}
+
 func TestResolvePayoutsCreditsBackWhenTxReverted(t *testing.T) {
 	backend := resolveBackend(t)
 	const login, amount = "0xdd", int64(900)
 	seedStuckPayout(t, backend, login, amount, "0xreverted")
-
-	reverted := &rpc.TxReceipt{TxHash: "0xreverted", BlockHash: "0xblock", Status: "0x0"} // confirmed, failed
-	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend, rpc: &fakePayerRPC{receipt: reverted}}
+	reverted := &rpc.TxReceipt{
+		TxHash: "0xreverted", BlockHash: "0xblock",
+		BlockNumber: "0x64", Status: "0x0",
+	}
+	fake := &fakePayerRPC{
+		receipt: reverted, blockNumber: 111,
+		block: &rpc.GetBlockReply{Number: "0x64", Hash: "0xblock"},
+	}
+	proc := &PayoutsProcessor{config: &PayoutsConfig{BgSave: false}, backend: backend, rpc: fake}
 	proc.resolvePayouts()
-
 	if bal, _ := backend.GetBalance(login); bal != amount {
-		t.Fatalf("balance = %d, want %d credited back after a reverted payout", bal, amount)
+		t.Fatalf("balance = %d, want %d restored after canonical finalized failure", bal, amount)
 	}
 	if p := backend.GetPendingPayments(); len(p) != 0 {
-		t.Fatalf("pending not cleared: %d", len(p))
+		t.Fatalf("pending count = %d, want 0", len(p))
+	}
+	if locked, _ := backend.IsPayoutsLocked(); locked {
+		t.Fatal("lock should be cleared after all payouts are resolved")
 	}
 }

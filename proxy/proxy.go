@@ -2,10 +2,14 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,21 +25,29 @@ import (
 )
 
 type ProxyServer struct {
-	config             *Config
-	blockTemplate      atomic.Value
-	upstream           int32
-	upstreams          []*rpc.RPCClient
-	backend            *storage.RedisClient
-	diff               string
-	policy             *policy.PolicyServer
-	hashrateExpiration time.Duration
-	failsCount         int64
+	config               *Config
+	blockTemplate        atomic.Value
+	upstream             int32
+	upstreams            []*rpc.RPCClient
+	backend              *storage.RedisClient
+	blockJournal         *blockJournal
+	blockRecoveryMu      sync.Mutex
+	blockRecoveryBlocked atomic.Bool
+	diff                 string
+	policy               *policy.PolicyServer
+	hashrateExpiration   time.Duration
+	failsCount           int64
 
 	// Stratum
 	sessionsMu sync.RWMutex
 	sessions   map[*Session]struct{}
 	timeout    time.Duration
 	Extranonce string
+
+	// NiceHash Stratum
+	niceHashSessionsMu sync.RWMutex
+	niceHashSessions   map[*niceHashSession]struct{}
+	niceHashTimeout    time.Duration
 }
 
 type jobDetails struct {
@@ -54,6 +66,14 @@ type Session struct {
 	login          string
 	subscriptionID string
 	JobDeatils     jobDetails
+
+	// Standard Ethereum Stratum session state.
+	standardStratum bool
+	subscribed      bool
+	authorized      bool
+	worker          string
+	extranonce      string
+	jobs            map[string]standardStratumJob
 }
 
 func NewProxy(cfg *Config, backend *storage.RedisClient) *ProxyServer {
@@ -71,23 +91,45 @@ func NewProxy(cfg *Config, backend *storage.RedisClient) *ProxyServer {
 		log.Printf("Upstream: %s => %s", v.Name, v.Url)
 	}
 	proxy.checkUpstreams()
-if selected := proxy.rpc(); selected != nil {
-log.Printf("Selected mining upstream: %s => %s", selected.Name, selected.Url)
-} else {
-log.Printf("No healthy mining upstream available; mining work disabled")
-}
+	if selected := proxy.rpc(); selected != nil {
+		log.Printf("Selected mining upstream: %s => %s", selected.Name, selected.Url)
+	} else {
+		log.Printf("No healthy mining upstream available; mining work disabled")
+	}
+
+	proxy.hashrateExpiration = util.MustParseDuration(cfg.Proxy.HashrateExpiration)
+	journalPath := cfg.BlockJournalPath
+	if journalPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			log.Printf("CRITICAL: cannot determine home directory for block journal: %v; mining accounting disabled", err)
+			proxy.blockRecoveryBlocked.Store(true)
+		} else {
+			journalPath = filepath.Join(home, ".midnight-pool", "block-submissions.jsonl")
+		}
+	}
+	if journalPath != "" {
+		journal, err := openBlockJournal(journalPath)
+		if err != nil {
+			log.Printf("CRITICAL: block journal unavailable: %v; mining accounting disabled", err)
+			proxy.blockRecoveryBlocked.Store(true)
+		} else {
+			proxy.blockJournal = journal
+			proxy.recoverBlockJournal()
+			go proxy.watchBlockJournal()
+		}
+	}
 
 	if cfg.Proxy.Stratum.Enabled {
 		proxy.sessions = make(map[*Session]struct{})
 		go proxy.ListenTCP()
 	}
 	if cfg.Proxy.StratumNiceHash.Enabled {
-		log.Println("Warning: stratum_nice_hash is enabled in config, but the NiceHash stratum protocol is not implemented; no NiceHash listener is started")
+		proxy.niceHashSessions = make(map[*niceHashSession]struct{})
+		go proxy.ListenNiceHash()
 	}
 
 	proxy.fetchBlockTemplate()
-
-	proxy.hashrateExpiration = util.MustParseDuration(cfg.Proxy.HashrateExpiration)
 
 	refreshIntv := util.MustParseDuration(cfg.Proxy.BlockRefreshInterval)
 	refreshTimer := time.NewTimer(refreshIntv)
@@ -158,34 +200,34 @@ func (s *ProxyServer) Start() {
 }
 
 func (s *ProxyServer) rpc() *rpc.RPCClient {
-i := atomic.LoadInt32(&s.upstream)
-if i < 0 || int(i) >= len(s.upstreams) {
-return nil
-}
-return s.upstreams[i]
+	i := atomic.LoadInt32(&s.upstream)
+	if i < 0 || int(i) >= len(s.upstreams) {
+		return nil
+	}
+	return s.upstreams[i]
 }
 
 func (s *ProxyServer) checkUpstreams() {
-candidate := int32(-1)
+	candidate := int32(-1)
 
-for i, v := range s.upstreams {
-ok := v.Check()
-metrics.SetUpstreamHealthy(v.Url, ok)
-if ok && candidate == -1 {
-candidate = int32(i)
-}
-}
+	for i, v := range s.upstreams {
+		ok := v.Check()
+		metrics.SetUpstreamHealthy(v.Url, ok)
+		if ok && candidate == -1 {
+			candidate = int32(i)
+		}
+	}
 
-current := atomic.LoadInt32(&s.upstream)
-if current != candidate {
-if candidate == -1 {
-log.Printf("No healthy mining upstream available; mining work disabled")
-} else {
-selected := s.upstreams[candidate]
-log.Printf("Switching to mining upstream %s => %s", selected.Name, selected.Url)
-}
-atomic.StoreInt32(&s.upstream, candidate)
-}
+	current := atomic.LoadInt32(&s.upstream)
+	if current != candidate {
+		if candidate == -1 {
+			log.Printf("No healthy mining upstream available; mining work disabled")
+		} else {
+			selected := s.upstreams[candidate]
+			log.Printf("Switching to mining upstream %s => %s", selected.Name, selected.Url)
+		}
+		atomic.StoreInt32(&s.upstream, candidate)
+	}
 }
 
 func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -344,4 +386,197 @@ func (s *ProxyServer) isSick() bool {
 
 func (s *ProxyServer) markOk() {
 	atomic.StoreInt64(&s.failsCount, 0)
+}
+
+// watchBlockJournal retries unresolved/accepted records periodically. This
+// covers a node that only places an ambiguously submitted block into the
+// canonical chain after the original RPC timeout.
+func (s *ProxyServer) watchBlockJournal() {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.recoverBlockJournal()
+	}
+}
+
+// recoverBlockJournal runs before miner listeners start. Accepted records are
+// replayed idempotently into Redis. Prepared/unknown records are reconciled
+// against canonical ETC blocks using both nonce and mix digest; absent matches
+// remain unresolved rather than being falsely rejected or credited.
+func journalRecordNeedsManualReconciliation(record blockJournalRecord, canonicalBlockFound bool) bool {
+	return record.State == blockStatePrepared && !canonicalBlockFound
+}
+
+func (s *ProxyServer) recoverBlockJournal() {
+	s.blockRecoveryMu.Lock()
+	defer s.blockRecoveryMu.Unlock()
+	if s.blockJournal == nil {
+		s.blockRecoveryBlocked.Store(true)
+		return
+	}
+	records, err := s.blockJournal.pending()
+	if err != nil {
+		log.Printf("CRITICAL: cannot read block journal: %v; mining accounting disabled", err)
+		s.blockJournal = nil
+		s.blockRecoveryBlocked.Store(true)
+		return
+	}
+	if len(records) == 0 {
+		s.blockRecoveryBlocked.Store(false)
+		return
+	}
+	upstream := s.rpc()
+	if upstream == nil {
+		log.Printf("CRITICAL: %d block journal record(s) pending but no healthy upstream is available", len(records))
+		s.blockRecoveryBlocked.Store(true)
+		return
+	}
+
+	blocked := false
+	for _, record := range records {
+		// First detect a Redis transaction that committed before the previous
+		// process crashed, including candidates whose short PoW key expired.
+		alreadyRecorded, checkErr := s.backend.HasBlockProofOrHash(record.Params, "", record.Height)
+		if checkErr != nil {
+			log.Printf("Block journal Redis reconciliation deferred for %s: %v", record.ID, checkErr)
+			blocked = true
+			continue
+		}
+		if alreadyRecorded {
+			if err := s.finalizeJournalRecord(record); err != nil {
+				log.Printf("CRITICAL: existing Redis candidate found but journal finalization failed for %s: %v", record.ID, err)
+				blocked = true
+			}
+			continue
+		}
+
+		canonicalBlock, tip, lookupErr := s.findJournalBlock(upstream, record)
+		if lookupErr != nil {
+			log.Printf("Block journal reconciliation deferred for %s: %v", record.ID, lookupErr)
+			blocked = true
+			continue
+		}
+		if journalRecordNeedsManualReconciliation(record, canonicalBlock != nil) {
+			log.Printf("CRITICAL: prepared block candidate %s has no canonical match; submission outcome is unknown; manual reconciliation required", record.ID)
+			blocked = true
+			continue
+		}
+		if canonicalBlock == nil && tip < record.Height+16 {
+			log.Printf("Block candidate %s remains unresolved until the canonical search window closes", record.ID)
+			blocked = true
+			continue
+		}
+
+		canonicalHash := ""
+		if canonicalBlock != nil {
+			canonicalHash = canonicalBlock.Hash
+			record.State = blockStateAccepted
+			if err := s.blockJournal.append(record); err != nil {
+				log.Printf("CRITICAL: canonical block found but accepted state could not be journaled for %s: %v", record.ID, err)
+				blocked = true
+				continue
+			}
+		} else {
+			// The full +/-16 block and uncle search window has elapsed. Record
+			// the valid proof as a pool candidate so the unlocker can classify it
+			// as an orphan rather than losing the solver's round contribution.
+			log.Printf("No canonical block/uncle found for %s after search window; recording orphan candidate", record.ID)
+		}
+
+		if err := s.accountJournalBlock(record, canonicalHash); err != nil {
+			log.Printf("CRITICAL: accepted/ambiguous ETC block %s still needs Redis accounting: %v", record.ID, err)
+			blocked = true
+			continue
+		}
+		if err := s.finalizeJournalRecord(record); err != nil {
+			log.Printf("CRITICAL: Redis accounting completed but journal finalization failed for %s: %v", record.ID, err)
+			blocked = true
+		}
+	}
+	s.blockRecoveryBlocked.Store(blocked)
+}
+
+// finalizeJournalRecord durably marks a recovered block as accounted.
+// If the journal cannot record that state, recovery must remain fail-closed.
+func (s *ProxyServer) finalizeJournalRecord(record blockJournalRecord) error {
+	if s.blockJournal == nil {
+		s.blockRecoveryBlocked.Store(true)
+		return fmt.Errorf("block journal is unavailable while finalizing %s", record.ID)
+	}
+	record.State = blockStateAccounted
+	if err := s.blockJournal.append(record); err != nil {
+		s.blockRecoveryBlocked.Store(true)
+		return err
+	}
+	return nil
+}
+
+func (s *ProxyServer) findJournalBlock(upstream interface {
+	GetBlockNumber() (uint64, error)
+	GetBlockByHeight(int64) (*rpc.GetBlockReply, error)
+	GetUncleByBlockNumberAndIndex(int64, int) (*rpc.GetBlockReply, error)
+}, record blockJournalRecord) (*rpc.GetBlockReply, uint64, error) {
+	tip, err := upstream.GetBlockNumber()
+	if err != nil {
+		return nil, 0, err
+	}
+	start := uint64(0)
+	if record.Height > 16 {
+		start = record.Height - 16
+	}
+	end := record.Height + 16
+	if end > tip {
+		end = tip
+	}
+	for height := start; height <= end; height++ {
+		block, err := upstream.GetBlockByHeight(int64(height))
+		if err != nil {
+			return nil, tip, err
+		}
+		if sameSubmittedProof(block, record) {
+			return block, tip, nil
+		}
+		if block != nil {
+			for uncleIndex := range block.Uncles {
+				uncle, err := upstream.GetUncleByBlockNumberAndIndex(int64(height), uncleIndex)
+				if err != nil {
+					return nil, tip, err
+				}
+				if sameSubmittedProof(uncle, record) {
+					return uncle, tip, nil
+				}
+			}
+		}
+		if height == ^uint64(0) {
+			break
+		}
+	}
+	return nil, tip, nil
+}
+
+func (s *ProxyServer) accountJournalBlock(record blockJournalRecord, canonicalHash string) error {
+	if len(record.Params) != 3 || record.Login == "" || record.ShareDiff <= 0 {
+		return fmt.Errorf("invalid accepted block journal record %s", record.ID)
+	}
+	roundDiff, ok := new(big.Int).SetString(record.RoundDiff, 10)
+	if !ok || roundDiff.Sign() <= 0 {
+		return fmt.Errorf("invalid network difficulty in block journal record %s", record.ID)
+	}
+	alreadyRecorded, err := s.backend.HasBlockProofOrHash(record.Params, canonicalHash, record.Height)
+	if err != nil {
+		return err
+	}
+	if alreadyRecorded {
+		log.Printf("Block journal replay found proof/hash already recorded for %s", record.ID)
+		return nil
+	}
+	exist, err := s.backend.WriteBlock(record.Login, record.Worker, record.Params,
+		record.ShareDiff, roundDiff, record.Height, s.hashrateExpiration)
+	if err != nil {
+		return err
+	}
+	if exist {
+		log.Printf("Block journal replay found existing proof for %s; accounting is already present", record.ID)
+	}
+	return nil
 }

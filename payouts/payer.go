@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -18,16 +19,26 @@ import (
 
 const txCheckInterval = 5 * time.Second
 
+const DefaultConfirmationDepth int64 = 12
+
+func (c PayoutsConfig) EffectiveConfirmationDepth() int64 {
+	if c.ConfirmationDepth == nil {
+		return DefaultConfirmationDepth
+	}
+	return *c.ConfirmationDepth
+}
+
 type PayoutsConfig struct {
-	Enabled      bool   `json:"enabled"`
-	RequirePeers int64  `json:"requirePeers"`
-	Interval     string `json:"interval"`
-	Daemon       string `json:"daemon"`
-	Timeout      string `json:"timeout"`
-	Address      string `json:"address"`
-	Gas          string `json:"gas"`
-	GasPrice     string `json:"gasPrice"`
-	AutoGas      bool   `json:"autoGas"`
+	Enabled           bool   `json:"enabled"`
+	RequirePeers      int64  `json:"requirePeers"`
+	Interval          string `json:"interval"`
+	Daemon            string `json:"daemon"`
+	Timeout           string `json:"timeout"`
+	ConfirmationDepth *int64 `json:"confirmationDepth,omitempty"`
+	Address           string `json:"address"`
+	Gas               string `json:"gas"`
+	GasPrice          string `json:"gasPrice"`
+	AutoGas           bool   `json:"autoGas"`
 	// In Shannon
 	Threshold int64 `json:"threshold"`
 	BgSave    bool  `json:"bgsave"`
@@ -59,6 +70,8 @@ type payerRPC interface {
 	GetPeerCount() (int64, error)
 	SendTransaction(from, to, gas, gasPrice, value string, autoGas bool) (string, error)
 	GetTxReceipt(hash string) (*rpc.TxReceipt, error)
+	GetBlockNumber() (uint64, error)
+	GetBlockByHeight(height int64) (*rpc.GetBlockReply, error)
 	GetTxCount(address, tag string) (uint64, error)
 }
 
@@ -100,13 +113,13 @@ func (u *PayoutsProcessor) Start(ctx context.Context) {
 	}
 
 	// Immediately process payouts after start
-	u.process()
+	u.process(ctx)
 	timer.Reset(intv)
 
 	for {
 		select {
 		case <-timer.C:
-			u.process()
+			u.process(ctx)
 			timer.Reset(intv)
 		case <-ctx.Done():
 			log.Println("Stopping payouts")
@@ -116,161 +129,128 @@ func (u *PayoutsProcessor) Start(ctx context.Context) {
 	}
 }
 
-func (u *PayoutsProcessor) process() {
+func (u *PayoutsProcessor) process(ctx context.Context) {
 	if u.halt {
 		log.Println("Payments suspended due to last critical error:", u.lastFail)
 		return
 	}
-	mustPay := 0
-	minersPaid := 0
+	mustPay, minersPaid := 0, 0
 	totalAmount := big.NewInt(0)
+	stateChanged := false
 	payees, err := u.backend.GetPayees()
 	if err != nil {
 		log.Println("Error while retrieving payees from backend:", err)
 		return
 	}
-
 	for _, login := range payees {
-		amount, _ := u.backend.GetBalance(login)
+		amount, err := u.backend.GetBalance(login)
+		if err != nil {
+			log.Printf("Unable to read balance for %s; skipping payout: %v", login, err)
+			continue
+		}
 		amountInShannon := big.NewInt(amount)
-
-		// Shannon^2 = Wei
 		amountInWei := new(big.Int).Mul(amountInShannon, util.Shannon)
-
 		if !u.reachedThreshold(amountInShannon) {
 			continue
 		}
 		mustPay++
-
-		// Require active peers before processing
-		if !u.checkPeers() {
+		if !u.checkPeers() || !u.isUnlockedAccount() {
 			break
 		}
-		// Require unlocked account
-		if !u.isUnlockedAccount() {
-			break
-		}
-
-		// Check if we have enough funds. These two checks are before any state
-		// mutation, so a transient failure retries next cycle instead of
-		// permanently halting payouts.
 		poolBalance, err := u.rpc.GetBalance(u.config.Address)
 		if err != nil {
-			log.Printf("Unable to get pool balance from node, retrying next cycle: %v", err)
+			log.Printf("Unable to get pool balance from node: %v", err)
 			break
 		}
 		if poolBalance.Cmp(amountInWei) < 0 {
-			log.Printf("Not enough pool balance for payment, need %s Wei, pool has %s Wei; retrying next cycle",
-				amountInWei.String(), poolBalance.String())
+			log.Printf("Insufficient pool balance: need %s Wei, have %s Wei", amountInWei, poolBalance)
 			break
 		}
-
-		// Read the nonce the node will assign to this payout up front (still
-		// pre-mutation, so a failure just retries next cycle). The pool is the
-		// only sender and this payout is the next tx, so this nonce is stable
-		// until we send; recording it lets resolvePayouts reconcile a crashed
-		// payout against the chain.
 		nonce, err := u.rpc.GetTxCount(u.config.Address, "pending")
 		if err != nil {
-			log.Printf("Unable to read pool account nonce, retrying next cycle: %v", err)
+			log.Printf("Unable to read pool account nonce: %v", err)
 			break
 		}
-
-		// Lock payments for current payout
-		err = u.backend.LockPayouts(login, amount)
-		if err != nil {
+		if err = u.backend.LockPayouts(login, amount); err != nil {
 			log.Printf("Failed to lock payment for %s: %v", login, err)
-			u.halt = true
-			u.lastFail = err
+			u.halt, u.lastFail = true, err
 			break
 		}
-		log.Printf("Locked payment for %s, %v Shannon", login, amount)
-
-		// Debit miner's balance and update stats
-		err = u.backend.UpdateBalance(login, amount)
-		if err != nil {
-			log.Printf("Failed to update balance for %s, %v Shannon: %v", login, amount, err)
-			u.halt = true
-			u.lastFail = err
+		if err = u.backend.UpdateBalance(login, amount); err != nil {
+			log.Printf("Failed to debit balance for %s: %v", login, err)
+			u.halt, u.lastFail = true, err
 			break
 		}
-
-		// Record the payout nonce before broadcasting, so a crash any time after
-		// the send can be reconciled against the chain without double-paying.
+		stateChanged = true
 		if err = u.backend.SetPendingPaymentNonce(login, amount, nonce); err != nil {
 			log.Printf("Failed to record payout nonce for %s: %v", login, err)
-			u.halt = true
-			u.lastFail = err
+			u.halt, u.lastFail = true, err
 			break
 		}
-
-		value := hexutil.EncodeBig(amountInWei)
-		txHash, err := u.rpc.SendTransaction(u.config.Address, login, u.config.GasHex(), u.config.GasPriceHex(), value, u.config.AutoGas)
+		txHash, err := u.rpc.SendTransaction(u.config.Address, login, u.config.GasHex(),
+			u.config.GasPriceHex(), hexutil.EncodeBig(amountInWei), u.config.AutoGas)
 		if err != nil {
-			log.Printf("Failed to send payment to %s, %v Shannon: %v. Check outgoing tx for %s in block explorer and docs/PAYOUTS.md",
-				login, amount, err, login)
-			u.halt = true
-			u.lastFail = err
+			log.Printf("Ambiguous broadcast outcome for %s: %v; retaining debit and lock", login, err)
+			u.halt, u.lastFail = true, err
 			break
 		}
-
-		// Record the broadcast tx hash before WritePayment, so that a crash here
-		// leaves enough state for resolvePayouts to recognise this payout as
-		// already sent and not credit the balance back (which would double-pay).
-		err = u.backend.SetPendingPaymentTx(login, amount, txHash)
-		if err != nil {
-			log.Printf("Failed to record pending tx %s for %s: %v", txHash, login, err)
-			u.halt = true
-			u.lastFail = err
+		if err = u.backend.SetPendingPaymentTx(login, amount, txHash); err != nil {
+			log.Printf("Cannot record pending tx %s for %s: %v; retaining lock", txHash, login, err)
+			u.halt, u.lastFail = true, err
 			break
 		}
-
-		// Log transaction hash
-		err = u.backend.WritePayment(login, txHash, amount)
-		if err != nil {
-			log.Printf("Failed to log payment data for %s, %v Shannon, tx: %s: %v", login, amount, txHash, err)
-			u.halt = true
-			u.lastFail = err
-			break
-		}
-
-		minersPaid++
-		totalAmount.Add(totalAmount, big.NewInt(amount))
-		log.Printf("Paid %v Shannon to %v, TxHash: %v", amount, login, txHash)
-
-		// Wait for TX confirmation before further payouts
 		for {
-			log.Printf("Waiting for tx confirmation: %v", txHash)
-			time.Sleep(txCheckInterval)
-			receipt, err := u.rpc.GetTxReceipt(txHash)
-			if err != nil {
-				log.Printf("Failed to get tx receipt for %v: %v", txHash, err)
+			select {
+			case <-ctx.Done():
+				log.Printf("Shutdown while payout %s remains pending; retaining its lock for recovery", txHash)
+				return
+			case <-time.After(txCheckInterval):
+			}
+			outcome, finalized, checkErr := u.finalizedPayoutOutcome(txHash)
+			if checkErr != nil {
+				log.Printf("Cannot verify finality for %s: %v; keeping payout pending", txHash, checkErr)
 				continue
 			}
-			// Tx has been mined
-			if receipt != nil && receipt.Confirmed() {
-				if receipt.Successful() {
-					log.Printf("Payout tx successful for %s: %s", login, txHash)
-				} else {
-					log.Printf("Payout tx failed for %s: %s. Address contract throws on incoming tx.", login, txHash)
-				}
-				break
+			if !finalized {
+				log.Printf("Payout %s is not yet canonical and 12-confirmation final; keeping it pending", txHash)
+				continue
 			}
+			switch outcome {
+			case rpc.TxReceiptSucceeded:
+				if err := u.backend.WritePayment(login, txHash, amount); err != nil {
+					u.halt, u.lastFail = true, err
+					log.Printf("Failed to record finalized payment for %s: %v", login, err)
+					break
+				}
+				minersPaid++
+				totalAmount.Add(totalAmount, big.NewInt(amount))
+				log.Printf("Recorded finalized payment of %v Shannon to %s, tx %s", amount, login, txHash)
+			case rpc.TxReceiptFailed:
+				if err := u.backend.RollbackBalance(login, amount); err != nil {
+					u.halt, u.lastFail = true, err
+					log.Printf("Failed to restore balance for %s: %v", login, err)
+					break
+				}
+				log.Printf("Restored %v Shannon to %s after canonical failed tx %s", amount, login, txHash)
+			default:
+				log.Printf("Unknown receipt outcome for %s; keeping payout pending", txHash)
+				continue
+			}
+			break
+		}
+		if u.halt {
+			break
 		}
 	}
-
 	if mustPay > 0 {
-		log.Printf("Paid total %v Shannon to %v of %v payees", totalAmount, minersPaid, mustPay)
+		log.Printf("Finalized %v payouts out of %v eligible payees; total %v Shannon", minersPaid, mustPay, totalAmount)
 	} else {
 		log.Println("No payees that have reached payout threshold")
 	}
-
-	// Save redis state to disk
-	if minersPaid > 0 && u.config.BgSave {
+	if stateChanged && u.config.BgSave {
 		u.bgSave()
 	}
 }
-
 func (self PayoutsProcessor) isUnlockedAccount() bool {
 	_, err := self.rpc.Sign(self.config.Address, "0x0")
 	if err != nil {
@@ -316,126 +296,133 @@ func (self PayoutsProcessor) bgSave() {
 
 func (self PayoutsProcessor) resolvePayouts() {
 	payments := self.backend.GetPendingPayments()
-
 	if len(payments) > 0 {
 		log.Printf("Resolving %v pending payment(s):\n%s", len(payments), formatPendingPayments(payments))
-
-		for _, v := range payments {
-			nonce, hasNonce, err := self.backend.GetPendingPaymentNonce(v.Address, v.Amount)
+		for _, payment := range payments {
+			txHash, err := self.backend.GetPendingPaymentTx(payment.Address, payment.Amount)
 			if err != nil {
-				log.Printf("Failed to read payout nonce for %s, leaving it for manual resolution: %v", v.Address, err)
+				log.Printf("Cannot read pending tx for %s; leaving payout locked: %v", payment.Address, err)
 				return
 			}
-			txHash, err := self.backend.GetPendingPaymentTx(v.Address, v.Amount)
-			if err != nil {
-				log.Printf("Failed to read pending tx for %s, leaving it for manual resolution: %v", v.Address, err)
-				return
-			}
-
-			// The recorded nonce is authoritative: the pool is the only sender, so
-			// whether the node consumed it tells us if the payout tx went out.
-			if hasNonce {
-				done, err := self.reconcileByNonce(v, nonce, txHash)
-				if err != nil {
-					log.Printf("Failed to reconcile payout for %s, leaving it for manual resolution: %v", v.Address, err)
-					return
-				}
-				if !done {
-					// Broadcast, still in the mempool at this nonce — not resolvable
-					// yet. Leave the payout (and the lock) as is; re-run once it mines.
-					log.Printf("Payout to %s (nonce %d) is still pending in the mempool; leave it and re-run RESOLVE_PAYOUT after it mines", v.Address, nonce)
-					return
-				}
-				continue
-			}
-
-			// Legacy record with no nonce (pre-upgrade, or a crash before the nonce
-			// was written, in which case nothing was sent). Fall back to the tx hash.
 			if txHash == "" {
-				if err := self.backend.RollbackBalance(v.Address, v.Amount); err != nil {
-					log.Printf("Failed to credit %v Shannon back to %s: %v", v.Amount, v.Address, err)
-					return
-				}
-				log.Printf("Credited %v Shannon back to %s (no payout tx was broadcast)", v.Amount, v.Address)
-				continue
-			}
-			if self.txReverted(txHash) {
-				if err := self.backend.RollbackBalance(v.Address, v.Amount); err != nil {
-					log.Printf("Failed to credit %v Shannon back to %s: %v", v.Amount, v.Address, err)
-					return
-				}
-				log.Printf("Credited %v Shannon back to %s (payout tx %s reverted on-chain)", v.Amount, v.Address, txHash)
-				continue
-			}
-			if err := self.backend.WritePayment(v.Address, txHash, v.Amount); err != nil {
-				log.Printf("Failed to record payment for %s: %v", v.Address, err)
+				log.Printf("Pending payout for %s has no tx hash; outcome ambiguous, leaving it locked", payment.Address)
 				return
 			}
-			log.Printf("Recorded %v Shannon to %s as paid (tx %s already broadcast); not crediting back", v.Amount, v.Address, txHash)
+			outcome, finalized, err := self.finalizedPayoutOutcome(txHash)
+			if err != nil {
+				log.Printf("Cannot verify payout %s for %s; leaving pending: %v", txHash, payment.Address, err)
+				return
+			}
+			if !finalized {
+				log.Printf("Payout %s for %s is not canonically finalized; leaving pending", txHash, payment.Address)
+				return
+			}
+			switch outcome {
+			case rpc.TxReceiptSucceeded:
+				if err := self.backend.WritePayment(payment.Address, txHash, payment.Amount); err != nil {
+					log.Printf("Cannot record finalized payment for %s: %v", payment.Address, err)
+					return
+				}
+			case rpc.TxReceiptFailed:
+				if err := self.backend.RollbackBalance(payment.Address, payment.Amount); err != nil {
+					log.Printf("Cannot restore balance for %s: %v", payment.Address, err)
+					return
+				}
+			default:
+				log.Printf("Unknown outcome for %s; leaving payout pending", txHash)
+				return
+			}
 		}
 	} else {
 		log.Println("No pending payments to resolve")
 	}
-
-	// Always clear the lock. A payout can leave it set with no pending payments
-	// (e.g. it crashed between locking and recording the debit); without clearing
-	// it here that stuck lock would block every future payout with no way out.
 	if err := self.backend.UnlockPayouts(); err != nil {
 		log.Println("Failed to unlock payouts:", err)
 		return
 	}
-
 	if self.config.BgSave {
 		self.bgSave()
 	}
 	log.Println("Payouts unlocked")
 }
-
-// reconcileByNonce resolves a pending payout from its recorded nonce. It returns
-// done=false only when the payout tx is still in the mempool at that nonce, in
-// which case the caller must leave the payout untouched for a later re-run.
 func (self PayoutsProcessor) reconcileByNonce(v *storage.PendingPayment, nonce uint64, txHash string) (bool, error) {
-	latest, err := self.rpc.GetTxCount(self.config.Address, "latest")
-	if err != nil {
+	// A consumed nonce alone never proves that a payout succeeded or failed.
+	_ = nonce
+	if txHash == "" {
+		return false, nil
+	}
+	outcome, finalized, err := self.finalizedPayoutOutcome(txHash)
+	if err != nil || !finalized {
 		return false, err
 	}
-	if latest > nonce {
-		// The tx at our nonce was mined, so the payout went out. Credit back only
-		// if it provably reverted (no value moved); otherwise record it as paid.
-		if txHash != "" && self.txReverted(txHash) {
-			if err := self.backend.RollbackBalance(v.Address, v.Amount); err != nil {
-				return false, err
-			}
-			log.Printf("Credited %v Shannon back to %s (payout tx %s reverted on-chain)", v.Amount, v.Address, txHash)
-			return true, nil
-		}
+	switch outcome {
+	case rpc.TxReceiptSucceeded:
 		if err := self.backend.WritePayment(v.Address, txHash, v.Amount); err != nil {
 			return false, err
 		}
-		log.Printf("Recorded %v Shannon to %s as paid (nonce %d mined, tx %s); not crediting back", v.Amount, v.Address, nonce, txHash)
 		return true, nil
+	case rpc.TxReceiptFailed:
+		if err := self.backend.RollbackBalance(v.Address, v.Amount); err != nil {
+			return false, err
+		}
+		return true, nil
+	default:
+		return false, nil
 	}
-
-	pending, err := self.rpc.GetTxCount(self.config.Address, "pending")
-	if err != nil {
-		return false, err
-	}
-	if pending > nonce {
-		return false, nil // broadcast, still sitting in the mempool at this nonce
-	}
-
-	// Neither mined nor pending at this nonce: the payout was never broadcast (or
-	// was dropped), so the balance is credited back and re-sent next cycle.
-	if err := self.backend.RollbackBalance(v.Address, v.Amount); err != nil {
-		return false, err
-	}
-	log.Printf("Credited %v Shannon back to %s (no tx at nonce %d; not broadcast)", v.Amount, v.Address, nonce)
-	return true, nil
 }
-
 func (self PayoutsProcessor) txReverted(txHash string) bool {
+	outcome, finalized, err := self.finalizedPayoutOutcome(txHash)
+	return err == nil && finalized && outcome == rpc.TxReceiptFailed
+}
+func (self PayoutsProcessor) finalizedPayoutOutcome(txHash string) (rpc.TxReceiptOutcome, bool, error) {
+	if txHash == "" {
+		return rpc.TxReceiptUnknown, false, nil
+	}
 	receipt, err := self.rpc.GetTxReceipt(txHash)
-	return err == nil && receipt != nil && receipt.Confirmed() && !receipt.Successful()
+	if err != nil {
+		return rpc.TxReceiptUnknown, false, err
+	}
+	if receipt == nil || !strings.EqualFold(strings.TrimSpace(receipt.TxHash), strings.TrimSpace(txHash)) {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	outcome := receipt.Outcome()
+	if outcome == rpc.TxReceiptUnknown {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	height, err := hexutil.DecodeUint64(receipt.BlockNumber)
+	if err != nil {
+		return rpc.TxReceiptUnknown, false, fmt.Errorf("invalid receipt block number %q: %w", receipt.BlockNumber, err)
+	}
+	head, err := self.rpc.GetBlockNumber()
+	if err != nil {
+		return rpc.TxReceiptUnknown, false, err
+	}
+	if height > head {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	canonical, err := self.rpc.GetBlockByHeight(int64(height))
+	if err != nil {
+		return rpc.TxReceiptUnknown, false, err
+	}
+	if canonical == nil {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	canonicalHeight, err := hexutil.DecodeUint64(canonical.Number)
+	if err != nil {
+		return rpc.TxReceiptUnknown, false, fmt.Errorf("invalid canonical block number %q: %w", canonical.Number, err)
+	}
+	if canonicalHeight != height || canonical.Hash == "" ||
+		!strings.EqualFold(strings.TrimSpace(canonical.Hash), strings.TrimSpace(receipt.BlockHash)) {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	depth := self.config.EffectiveConfirmationDepth()
+	if depth < 1 {
+		depth = DefaultConfirmationDepth
+	}
+	if head-height+1 < uint64(depth) {
+		return rpc.TxReceiptUnknown, false, nil
+	}
+	return outcome, true, nil
 }
 
 func (self PayoutsProcessor) mustResolvePayout() bool {

@@ -10,11 +10,12 @@ import (
 
 // Share outcome labels for ShareOutcomes.
 const (
-	ShareValid     = "valid"
-	ShareInvalid   = "invalid"
-	ShareStale     = "stale"
-	ShareDuplicate = "duplicate"
-	ShareMalformed = "malformed"
+	ShareValid        = "valid"
+	ShareInvalid      = "invalid"
+	ShareStale        = "stale"
+	ShareDuplicate    = "duplicate"
+	ShareMalformed    = "malformed"
+	ShareBackendError = "backend_error"
 )
 
 // Block submission result labels for BlockSubmissions.
@@ -29,7 +30,7 @@ var (
 	// exclusive: a share is malformed, stale, a duplicate, invalid, or valid.
 	ShareOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "oep_shares_total",
-		Help: "Submitted shares by outcome (valid, invalid, stale, duplicate, malformed).",
+		Help: "Submitted shares by outcome (valid, invalid, stale, duplicate, malformed, backend_error).",
 	}, []string{"status"})
 
 	// BlocksFound counts valid blocks the pool found and the upstream accepted.

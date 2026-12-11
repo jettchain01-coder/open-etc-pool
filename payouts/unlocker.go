@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -245,19 +246,32 @@ func (u *BlockUnlocker) unlockCandidates(candidates []*storage.BlockData) (*Unlo
 }
 
 func matchCandidate(block *rpc.GetBlockReply, candidate *storage.BlockData) bool {
-	// Just compare hash if block is unlocked as immature
-	if len(candidate.Hash) > 0 && strings.EqualFold(candidate.Hash, block.Hash) {
-		return true
+	if block == nil || candidate == nil {
+		return false
 	}
-	// Geth-style candidate matching
-	if len(block.Nonce) > 0 {
-		return strings.EqualFold(block.Nonce, candidate.Nonce)
+	// Once a candidate has a canonical block hash, that exact hash is the
+	// strongest identifier and remains valid even if an RPC omits seal fields.
+	if candidate.Hash != "" && block.Hash != "" {
+		return strings.EqualFold(candidate.Hash, block.Hash)
 	}
-	// Parity's EIP: https://github.com/ethereum/EIPs/issues/95
+
+	// Before canonicalization, a nonce alone is not a unique proof identity.
+	// Require both nonce and Etchash mix digest from the canonical block.
+	blockNonce := block.Nonce
+	blockMix := block.MixHash
 	if len(block.SealFields) == 2 {
-		return strings.EqualFold(candidate.Nonce, block.SealFields[1])
+		if blockMix == "" {
+			blockMix = block.SealFields[0]
+		}
+		if blockNonce == "" {
+			blockNonce = block.SealFields[1]
+		}
 	}
-	return false
+	if candidate.Nonce == "" || candidate.MixDigest == "" || blockNonce == "" || blockMix == "" {
+		return false
+	}
+	return strings.EqualFold(candidate.Nonce, blockNonce) &&
+		strings.EqualFold(candidate.MixDigest, blockMix)
 }
 
 func (u *BlockUnlocker) handleBlock(block *rpc.GetBlockReply, candidate *storage.BlockData) error {
@@ -517,7 +531,14 @@ func (u *BlockUnlocker) calculateRewards(block *storage.BlockData) (*big.Rat, *b
 	// the block reward. This decouples payouts from the cached value, which lets
 	// WriteBlock record the candidate atomically with the round rename.
 	var totalShares int64
-	for _, n := range shares {
+	for login, n := range shares {
+		const maxInt64 = int64(^uint64(0) >> 1)
+		if n < 0 {
+			return nil, nil, nil, nil, fmt.Errorf("negative round shares for miner %q: %d", login, n)
+		}
+		if n > maxInt64-totalShares {
+			return nil, nil, nil, nil, fmt.Errorf("round share total overflows int64")
+		}
 		totalShares += n
 	}
 
@@ -534,9 +555,28 @@ func (u *BlockUnlocker) calculateRewards(block *storage.BlockData) (*big.Rat, *b
 
 	if len(u.config.PoolFeeAddress) != 0 {
 		address := strings.ToLower(u.config.PoolFeeAddress)
-		poolFee, err := weiToShannonInt64(poolProfit)
+		// Reconcile the pool credit against rounded total revenue. Miner
+		// credits are rounded as one aggregate by calculateRewardsForShares;
+		// assigning the remaining whole-Shannon units here prevents independent
+		// rounding of miners and pool from creating or destroying value.
+		var minerTotal int64
+		const maxInt64 = int64(^uint64(0) >> 1)
+		for login, amount := range rewards {
+			if amount < 0 || amount > maxInt64-minerTotal {
+				return nil, nil, nil, nil, fmt.Errorf("miner reward total overflows int64 Shannon at %q", login)
+			}
+			minerTotal += amount
+		}
+		totalRevenue, err := weiToShannonInt64(revenue)
 		if err != nil {
 			return nil, nil, nil, nil, err
+		}
+		if totalRevenue < minerTotal {
+			return nil, nil, nil, nil, fmt.Errorf("rounded revenue %d Shannon is below miner credits %d Shannon", totalRevenue, minerTotal)
+		}
+		poolFee := totalRevenue - minerTotal
+		if rewards[address] < 0 || poolFee > maxInt64-rewards[address] {
+			return nil, nil, nil, nil, fmt.Errorf("pool fee credit overflows int64 Shannon")
 		}
 		rewards[address] += poolFee
 	}
@@ -546,25 +586,78 @@ func (u *BlockUnlocker) calculateRewards(block *storage.BlockData) (*big.Rat, *b
 
 func calculateRewardsForShares(shares map[string]int64, total int64, reward *big.Rat) (map[string]int64, error) {
 	rewards := make(map[string]int64)
-
-	// Guard against a zero/negative denominator (corrupted round data): with
-	// shares present it would panic in big.NewRat; with none there is nothing to
-	// distribute.
-	if total <= 0 {
-		if len(shares) == 0 {
+	if reward == nil {
+		return nil, fmt.Errorf("cannot distribute a nil reward")
+	}
+	if reward.Sign() < 0 {
+		return nil, fmt.Errorf("cannot distribute a negative reward")
+	}
+	if len(shares) == 0 {
+		if reward.Sign() == 0 {
 			return rewards, nil
 		}
+		return nil, fmt.Errorf("cannot distribute positive reward without round shares")
+	}
+	if total <= 0 {
 		return nil, fmt.Errorf("cannot distribute reward over %d total shares", total)
 	}
 
+	type allocation struct {
+		login     string
+		amount    int64
+		remainder *big.Rat
+	}
+	allocations := make([]allocation, 0, len(shares))
+	var floorTotal int64
+	const maxInt64 = int64(^uint64(0) >> 1)
+
+	shannonReward := new(big.Rat).Quo(new(big.Rat).Set(reward), new(big.Rat).SetInt(util.Shannon))
 	for login, n := range shares {
-		percent := big.NewRat(n, total)
-		workerReward := new(big.Rat).Mul(reward, percent)
-		value, err := weiToShannonInt64(workerReward)
-		if err != nil {
-			return nil, fmt.Errorf("worker %s: %w", login, err)
+		if n < 0 {
+			return nil, fmt.Errorf("negative round shares for miner %q: %d", login, n)
 		}
-		rewards[login] += value
+		exact := new(big.Rat).Mul(shannonReward, big.NewRat(n, total))
+		whole := new(big.Int).Quo(exact.Num(), exact.Denom())
+		if !whole.IsInt64() {
+			return nil, fmt.Errorf("worker %s: reward exceeds int64 Shannon", login)
+		}
+		amount := whole.Int64()
+		if amount > maxInt64-floorTotal {
+			return nil, fmt.Errorf("total miner reward overflows int64 Shannon")
+		}
+		floorTotal += amount
+		remainder := new(big.Rat).Sub(exact, new(big.Rat).SetInt(whole))
+		allocations = append(allocations, allocation{login: login, amount: amount, remainder: remainder})
+	}
+
+	targetTotal, err := weiToShannonInt64(reward)
+	if err != nil {
+		return nil, err
+	}
+	if targetTotal < floorTotal {
+		return nil, fmt.Errorf("rounded miner total %d is below allocated floor total %d", targetTotal, floorTotal)
+	}
+	leftover := targetTotal - floorTotal
+	if leftover > int64(len(allocations)) {
+		return nil, fmt.Errorf("invalid largest-remainder balance: %d Shannon across %d miners", leftover, len(allocations))
+	}
+
+	// Largest fractional remainder wins; address order breaks ties deterministically.
+	sort.Slice(allocations, func(i, j int) bool {
+		cmp := allocations[i].remainder.Cmp(allocations[j].remainder)
+		if cmp == 0 {
+			return allocations[i].login < allocations[j].login
+		}
+		return cmp > 0
+	})
+	for i := int64(0); i < leftover; i++ {
+		if allocations[i].amount == maxInt64 {
+			return nil, fmt.Errorf("worker %s: reward overflows int64 Shannon", allocations[i].login)
+		}
+		allocations[i].amount++
+	}
+	for _, item := range allocations {
+		rewards[item.login] = item.amount
 	}
 	return rewards, nil
 }
@@ -657,20 +750,53 @@ func getUncleReward(uHeight *big.Int, height *big.Int, era *big.Int, reward *big
 	return getRewardForUncle(reward)
 }
 
+func parseRPCQuantity(value string) (*big.Int, error) {
+	if !strings.HasPrefix(value, "0x") || len(value) <= 2 {
+		return nil, fmt.Errorf("invalid hexadecimal quantity %q", value)
+	}
+	n, ok := new(big.Int).SetString(value[2:], 16)
+	if !ok || n.Sign() < 0 {
+		return nil, fmt.Errorf("invalid hexadecimal quantity %q", value)
+	}
+	return n, nil
+}
+
 func (u *BlockUnlocker) getExtraRewardForTx(block *rpc.GetBlockReply) (*big.Int, error) {
 	amount := new(big.Int)
+	if block == nil {
+		return nil, fmt.Errorf("cannot calculate transaction fees for a nil block")
+	}
+	if len(block.Transactions) > 0 && (block.Hash == "" || block.Number == "") {
+		return nil, fmt.Errorf("canonical block hash and height are required to verify transaction receipts")
+	}
 
 	for _, tx := range block.Transactions {
 		receipt, err := u.rpc.GetTxReceipt(tx.Hash)
 		if err != nil {
 			return nil, err
 		}
-		if receipt != nil {
-			gasUsed := util.String2Big(receipt.GasUsed)
-			gasPrice := util.String2Big(tx.GasPrice)
-			fee := new(big.Int).Mul(gasUsed, gasPrice)
-			amount.Add(amount, fee)
+		if receipt == nil {
+			return nil, fmt.Errorf("missing receipt for transaction %s in block %s", tx.Hash, block.Hash)
 		}
+		if !receipt.Confirmed() || receipt.BlockNumber == "" {
+			return nil, fmt.Errorf("transaction %s has an unconfirmed or incomplete receipt", tx.Hash)
+		}
+		if !strings.EqualFold(receipt.TxHash, tx.Hash) || !strings.EqualFold(receipt.BlockHash, block.Hash) ||
+			!strings.EqualFold(receipt.BlockNumber, block.Number) {
+			return nil, fmt.Errorf("transaction %s receipt does not match canonical block %s at %s", tx.Hash, block.Hash, block.Number)
+		}
+		gasUsed, err := parseRPCQuantity(receipt.GasUsed)
+		if err != nil {
+			return nil, fmt.Errorf("invalid gasUsed for transaction %s: %w", tx.Hash, err)
+		}
+		gasPrice, err := parseRPCQuantity(tx.GasPrice)
+		if err != nil {
+			return nil, fmt.Errorf("invalid gasPrice for transaction %s: %w", tx.Hash, err)
+		}
+		// Failed transactions still consume gas; status 0x0 is therefore
+		// included in the miner fee calculation just like status 0x1.
+		fee := new(big.Int).Mul(gasUsed, gasPrice)
+		amount.Add(amount, fee)
 	}
 	return amount, nil
 }

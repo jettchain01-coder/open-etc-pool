@@ -101,8 +101,10 @@ func (s *ProxyServer) handleTCPClient(cs *Session) error {
 }
 
 func (cs *Session) handleTCPMessage(s *ProxyServer, req *StratumReq) error {
-	// Handle RPC methods
+	// Handle standard Ethereum Stratum and legacy EthProxy methods.
 	switch req.Method {
+	case "mining.subscribe", "mining.authorize", "mining.submit", "mining.extranonce.subscribe":
+		return s.handleStandardStratum(cs, req)
 	case "eth_submitLogin":
 		var params []string
 		err := json.Unmarshal(req.Params, &params)
@@ -217,11 +219,24 @@ func (s *ProxyServer) broadcastNewJobs() {
 		bcast <- n
 
 		go func(cs *Session) {
-			err := cs.pushNewJob(&reply)
+			cs.Lock()
+			standard := cs.standardStratum
+			ready := cs.subscribed && cs.authorized
+			cs.Unlock()
+
+			var err error
+			if standard {
+				if ready {
+					err = s.sendStandardStratumJob(cs, t)
+				}
+			} else {
+				err = cs.pushNewJob(&reply)
+			}
 			<-bcast
 			if err != nil {
 				log.Printf("Job transmit error to %v@%v: %v", cs.login, cs.ip, err)
 				s.removeSession(cs)
+				_ = cs.conn.Close()
 			} else {
 				s.setDeadline(cs.conn)
 			}

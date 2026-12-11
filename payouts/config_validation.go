@@ -10,6 +10,10 @@ import (
 )
 
 func (c PayoutsConfig) Validate() error {
+	if c.ConfirmationDepth != nil && *c.ConfirmationDepth <= 0 {
+		return fmt.Errorf("confirmation depth must be positive")
+	}
+
 	if !util.IsValidHexAddress(c.Address) {
 		return fmt.Errorf("invalid payout funding address")
 	}

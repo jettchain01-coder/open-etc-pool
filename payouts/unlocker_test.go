@@ -40,16 +40,59 @@ func TestCalculateRewards(t *testing.T) {
 	}
 }
 
+func TestCalculateRewardsForSharesLargestRemainderIsExactAndDeterministic(t *testing.T) {
+	reward := new(big.Rat).SetInt(big.NewInt(2_000_000_000_000_000_000))
+	shares := map[string]int64{"miner-b": 1, "miner-a": 1, "miner-c": 1}
+
+	first, err := calculateRewardsForShares(shares, 3, reward)
+	if err != nil {
+		t.Fatalf("first allocation: %v", err)
+	}
+	second, err := calculateRewardsForShares(shares, 3, reward)
+	if err != nil {
+		t.Fatalf("second allocation: %v", err)
+	}
+
+	var total int64
+	for login, amount := range first {
+		total += amount
+		if second[login] != amount {
+			t.Fatalf("allocation changed between runs for %s: %d vs %d", login, amount, second[login])
+		}
+	}
+	if total != 2_000_000_000 {
+		t.Fatalf("miner allocations total %d Shannon, want 2000000000", total)
+	}
+	if first["miner-a"] != 666_666_667 || first["miner-b"] != 666_666_667 || first["miner-c"] != 666_666_666 {
+		t.Fatalf("unexpected deterministic allocation: %#v", first)
+	}
+}
+
+func TestCalculateRewardsForSharesRejectsNegativeShares(t *testing.T) {
+	reward := new(big.Rat).SetInt(util.Shannon)
+	if _, err := calculateRewardsForShares(map[string]int64{"miner-a": -1, "miner-b": 2}, 1, reward); err == nil {
+		t.Fatal("expected negative round shares to be rejected")
+	}
+}
+
 func TestCalculateRewardsForSharesZeroTotal(t *testing.T) {
 	reward, _ := new(big.Rat).SetString("5000000000000000000")
-	// Non-empty shares with a zero denominator must error, not panic in big.NewRat.
 	if _, err := calculateRewardsForShares(map[string]int64{"0x0": 1}, 0, reward); err == nil {
 		t.Fatal("expected an error for a zero total with shares present")
 	}
-	// No shares and a zero total is simply a no-op.
-	rewards, err := calculateRewardsForShares(map[string]int64{}, 0, reward)
+}
+
+func TestCalculateRewardsForSharesRejectsEmptySharesWithPositiveReward(t *testing.T) {
+	reward := new(big.Rat).SetInt(util.Shannon)
+	if _, err := calculateRewardsForShares(map[string]int64{}, 0, reward); err == nil {
+		t.Fatal("expected positive reward without round shares to be rejected")
+	}
+}
+
+func TestCalculateRewardsForSharesAllowsEmptySharesWithZeroReward(t *testing.T) {
+	rewards, err := calculateRewardsForShares(map[string]int64{}, 0, new(big.Rat))
 	if err != nil || len(rewards) != 0 {
-		t.Fatalf("empty shares: rewards=%v err=%v", rewards, err)
+		t.Fatalf("zero reward with empty shares: rewards=%v err=%v", rewards, err)
 	}
 }
 
@@ -183,22 +226,25 @@ func TestGetRewardForUncle(t *testing.T) {
 }
 
 func TestMatchCandidate(t *testing.T) {
-	gethBlock := &rpc.GetBlockReply{Hash: "0x12345A", Nonce: "0x1A"}
-	parityBlock := &rpc.GetBlockReply{Hash: "0x12345A", SealFields: []string{"0x0A", "0x1A"}}
-	candidate := &storage.BlockData{Nonce: "0x1a"}
-	orphan := &storage.BlockData{Nonce: "0x1abc"}
+	gethBlock := &rpc.GetBlockReply{Nonce: "0x1A", MixHash: "0x0A"}
+	parityBlock := &rpc.GetBlockReply{SealFields: []string{"0x0A", "0x1A"}}
+	candidate := &storage.BlockData{Nonce: "0x1a", MixDigest: "0x0a"}
+	orphan := &storage.BlockData{Nonce: "0x1abc", MixDigest: "0x0a"}
 
 	if !matchCandidate(gethBlock, candidate) {
-		t.Error("Must match with nonce")
+		t.Error("Must match with nonce and mix digest")
 	}
 	if !matchCandidate(parityBlock, candidate) {
-		t.Error("Must match with seal fields")
+		t.Error("Must match with both seal fields")
 	}
 	if matchCandidate(gethBlock, orphan) {
 		t.Error("Must not match with orphan with nonce")
 	}
 	if matchCandidate(parityBlock, orphan) {
 		t.Error("Must not match orphan with seal fields")
+	}
+	if matchCandidate(&rpc.GetBlockReply{Nonce: "0x1A"}, candidate) {
+		t.Error("Must not accept nonce-only candidate match")
 	}
 
 	block := &rpc.GetBlockReply{Hash: "0x12345A"}

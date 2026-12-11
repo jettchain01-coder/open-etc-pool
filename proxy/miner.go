@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"errors"
 	"log"
 	"math/big"
 	"strconv"
@@ -40,6 +39,11 @@ func getHasher(network string) *etchash.Etchash {
 }
 
 func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, params []string) (bool, bool) {
+	if s.blockRecoveryBlocked.Load() {
+		log.Printf("Mining share rejected while accepted/ambiguous block accounting is being recovered")
+		metrics.ShareOutcome(metrics.ShareBackendError)
+		return false, false
+	}
 	if t == nil {
 		metrics.ShareOutcome(metrics.ShareStale)
 		return false, false
@@ -94,36 +98,91 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 	}
 
 	if verifier.Verify(block) {
-		var ok bool
-		var err error
-		if t.upstream == nil {
-			err = errors.New("mining job has no source upstream")
+		if s.blockJournal == nil || t.upstream == nil {
+			log.Printf("CRITICAL: valid block share at height %d not submitted because durable journal or upstream is unavailable", h.height)
 		} else {
-			ok, err = t.upstream.SubmitBlock(params)
-		}
-		if err != nil {
-			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitError).Inc()
-			log.Printf("Block submission failure at height %v for %v: %v", h.height, t.Header, err)
-		} else if !ok {
-			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitRejected).Inc()
-			log.Printf("Block rejected at height %v for %v", h.height, t.Header)
-		} else {
-			metrics.BlockSubmissions.WithLabelValues(metrics.SubmitAccepted).Inc()
-			s.fetchBlockTemplate()
-			exist, err := s.backend.WriteBlock(login, id, params, shareDiff, new(big.Int).Set(h.diff), h.height, s.hashrateExpiration)
-			if exist {
-				metrics.ShareOutcome(metrics.ShareDuplicate)
-				return true, false
+			record := blockJournalRecord{
+				ID: blockJournalID(login, params), State: blockStatePrepared,
+				Login: login, Worker: id, IP: ip, Params: append([]string(nil), params...),
+				ShareDiff: shareDiff, RoundDiff: new(big.Int).Set(h.diff).String(),
+				Height: h.height, Upstream: t.upstream.Name,
 			}
-			if err != nil {
-				log.Println("Failed to insert block candidate into backend:", err)
+			if err := s.blockJournal.append(record); err != nil {
+				log.Printf("CRITICAL: valid block share at height %d not submitted; could not durably journal candidate: %v", h.height, err)
 			} else {
-				log.Printf("Inserted block %v to backend", h.height)
+				ok, submitErr := t.upstream.SubmitBlock(params)
+				if submitErr != nil {
+					record.State = blockStateUnknown
+					if journalErr := s.blockJournal.append(record); journalErr != nil {
+						log.Printf("CRITICAL: submission outcome unknown and journal update failed for %s: %v", record.ID, journalErr)
+					}
+					metrics.BlockSubmissions.WithLabelValues(metrics.SubmitError).Inc()
+					log.Printf("Block submission outcome unknown at height %v for %v: %v", h.height, t.Header, submitErr)
+					s.blockRecoveryBlocked.Store(true)
+					go s.recoverBlockJournal()
+					// Do not record this proof as an ordinary share: the node may
+					// have accepted it, and replaying it into roundCurrent could
+					// double-count the solver when the journal is reconciled.
+					metrics.ShareOutcome(metrics.ShareBackendError)
+					return false, false
+				} else if !ok {
+					record.State = blockStateRejected
+					journalErr := s.blockJournal.append(record)
+					metrics.BlockSubmissions.WithLabelValues(metrics.SubmitRejected).Inc()
+					if journalErr != nil {
+						log.Printf("CRITICAL: rejected block state could not be journaled for %s: %v", record.ID, journalErr)
+						s.blockRecoveryBlocked.Store(true)
+						go s.recoverBlockJournal()
+						metrics.ShareOutcome(metrics.ShareBackendError)
+						return false, false
+					}
+					log.Printf("Block rejected at height %v for %v", h.height, t.Header)
+				} else {
+					record.State = blockStateAccepted
+					metrics.BlockSubmissions.WithLabelValues(metrics.SubmitAccepted).Inc()
+					if journalErr := s.blockJournal.append(record); journalErr != nil {
+						log.Printf("CRITICAL: ETC accepted block %s but accepted state could not be journaled: %v", record.ID, journalErr)
+						s.blockRecoveryBlocked.Store(true)
+						go s.recoverBlockJournal()
+						metrics.ShareOutcome(metrics.ShareBackendError)
+						return false, false
+					}
+					exist, writeErr := s.backend.WriteBlock(login, id, params, shareDiff, new(big.Int).Set(h.diff), h.height, s.hashrateExpiration)
+					if writeErr != nil {
+						log.Printf("CRITICAL: ETC accepted block at height %d but Redis accounting is pending in durable journal: %v", h.height, writeErr)
+						s.blockRecoveryBlocked.Store(true)
+						go s.recoverBlockJournal()
+						metrics.ShareOutcome(metrics.ShareBackendError)
+						return false, false
+					}
+					if exist {
+						record.State = blockStateAccounted
+						if journalErr := s.blockJournal.append(record); journalErr != nil {
+							log.Printf("CRITICAL: duplicate ETC block %s journal finalization failed: %v", record.ID, journalErr)
+							s.blockRecoveryBlocked.Store(true)
+							go s.recoverBlockJournal()
+							metrics.ShareOutcome(metrics.ShareBackendError)
+							return false, false
+						}
+						metrics.ShareOutcome(metrics.ShareDuplicate)
+						return true, false
+					}
+					record.State = blockStateAccounted
+					if journalErr := s.blockJournal.append(record); journalErr != nil {
+						log.Printf("CRITICAL: Redis accounting completed but journal finalization failed for %s: %v", record.ID, journalErr)
+						s.blockRecoveryBlocked.Store(true)
+						go s.recoverBlockJournal()
+						metrics.ShareOutcome(metrics.ShareBackendError)
+						return false, false
+					}
+					s.fetchBlockTemplate()
+					log.Printf("Inserted block %v to backend", h.height)
+					metrics.BlocksFound.Inc()
+					log.Printf("Block found by miner %v@%v at height %d", login, ip, h.height)
+					metrics.ShareOutcome(metrics.ShareValid)
+					return false, true
+				}
 			}
-			metrics.BlocksFound.Inc()
-			log.Printf("Block found by miner %v@%v at height %d", login, ip, h.height)
-			metrics.ShareOutcome(metrics.ShareValid)
-			return false, true
 		}
 	}
 	exist, err := s.backend.WriteShare(login, id, params, shareDiff, h.height, s.hashrateExpiration)
@@ -132,8 +191,11 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 		return true, false
 	}
 	if err != nil {
-		log.Println("Failed to insert share data into backend:", err)
+		log.Printf("Share accounting failure for %v@%v: %v", login, ip, err)
+		metrics.ShareOutcome(metrics.ShareBackendError)
+		return false, false
 	}
 	metrics.ShareOutcome(metrics.ShareValid)
 	return false, true
+
 }

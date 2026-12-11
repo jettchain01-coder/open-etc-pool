@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +25,8 @@ import (
 // End-to-end mining test: a mock node serves fixed low-difficulty work, the real
 // pool runs against it over real sockets, and a test-miner computes a valid
 // Etchash share (with the same go-etchash library the pool verifies with) and
-// submits it through BOTH ingress protocols — HTTP getwork and Stratum. It
-// asserts each share is accepted and lands in Redis.
+// submits it through HTTP getwork, legacy EthProxy Stratum, and standard
+// Ethereum Stratum. It asserts each share is accepted and lands in Redis.
 //
 // It fits GitHub Actions because there is no real node (mocked) and the PoW is
 // trivial: block height 1 → epoch 0 (~small cache), pool difficulty 1 → any
@@ -34,8 +35,8 @@ import (
 const (
 	e2eHeader      = "0x" + "abababababababababababababababababababababababababababababababab"
 	e2eSeed        = "0x" + "0000000000000000000000000000000000000000000000000000000000000000"
-	e2eWorkTarget  = "0x01" // huge network difficulty -> shares, never blocks
-	e2eBlockNumber = "0x1"  // height 1 => epoch 0
+	e2eWorkTarget  = "0x0000000000000000000000000000000000000000000000000000000000000001" // huge network difficulty -> shares, never blocks
+	e2eBlockNumber = "0x1"                                                                // height 1 => epoch 0
 	e2eLogin       = "0x00000000000000000000000000000000000000aa"
 	e2eHTTPAddr    = "127.0.0.1:39888"
 	e2eStratumAddr = "127.0.0.1:39008"
@@ -130,8 +131,10 @@ func TestEndToEndMining(t *testing.T) {
 	node := startMockNode()
 	defer node.Close()
 
-	proxy := NewProxy(e2eConfig(node.URL), backend) // fetches template + starts stratum listener
-	go proxy.Start()                                // HTTP listener
+	cfg := e2eConfig(node.URL)
+	cfg.BlockJournalPath = filepath.Join(t.TempDir(), "block-journal.jsonl")
+	proxy := NewProxy(cfg, backend) // fetches template + starts stratum listener
+	go proxy.Start()                // HTTP listener
 	waitForPort(t, e2eHTTPAddr)
 	waitForPort(t, e2eStratumAddr)
 
@@ -161,13 +164,19 @@ func TestEndToEndMining(t *testing.T) {
 	}
 	t.Log("Stratum share accepted")
 
-	// --- Both shares must have reached Redis ---
+	// --- Ingress 3: standard Ethereum Stratum ---
+	if !standardStratumMine(t, e2eStratumAddr, e2eLogin) {
+		t.Fatal("standard Stratum share was rejected")
+	}
+	t.Log("standard Stratum share accepted")
+
+	// --- All three shares must have reached Redis ---
 	stats, err := backend.GetMinerStats(e2eLogin, 30)
 	if err != nil {
 		t.Fatalf("GetMinerStats: %v", err)
 	}
-	if rs, _ := stats["roundShares"].(int64); rs != 2 {
-		t.Fatalf("round shares in Redis = %v, want 2 (one per ingress)", stats["roundShares"])
+	if rs, _ := stats["roundShares"].(int64); rs != 3 {
+		t.Fatalf("round shares in Redis = %v, want 3 (HTTP, legacy Stratum, standard Stratum)", stats["roundShares"])
 	}
 }
 
@@ -253,4 +262,85 @@ func stratumMine(t *testing.T, addr, nonce, mix string) bool {
 	var ok bool
 	_ = json.Unmarshal(call(3, "eth_submitWork", []string{nonce, e2eHeader, mix}), &ok)
 	return ok
+}
+
+// standardStratumMine exercises subscribe -> authorize -> difficulty/job
+// notifications -> mining.submit using the server-issued extranonce.
+func standardStratumMine(t *testing.T, addr, login string) bool {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("standard Stratum dial: %v", err)
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+
+	type message struct {
+		ID     json.RawMessage   `json:"id"`
+		Method string            `json:"method"`
+		Params []json.RawMessage `json:"params"`
+		Result json.RawMessage   `json:"result"`
+		Error  interface{}       `json:"error"`
+	}
+	readMessage := func(method string, id int) message {
+		t.Helper()
+		_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("standard Stratum read %s: %v", method, err)
+		}
+		var out message
+		if err := json.Unmarshal(line, &out); err != nil {
+			t.Fatalf("decode standard Stratum %s response %q: %v", method, line, err)
+		}
+		if out.Error != nil {
+			t.Fatalf("standard Stratum %s returned error: %v", method, out.Error)
+		}
+		return out
+	}
+	call := func(id int, method string, params []string) message {
+		t.Helper()
+		req, _ := json.Marshal(map[string]interface{}{
+			"jsonrpc": "2.0", "id": id, "method": method, "params": params,
+		})
+		if _, err := conn.Write(append(req, '\n')); err != nil {
+			t.Fatalf("standard Stratum write %s: %v", method, err)
+		}
+		return readMessage(method, id)
+	}
+
+	subscription := call(1, "mining.subscribe", nil)
+	var subscriptionResult []json.RawMessage
+	if err := json.Unmarshal(subscription.Result, &subscriptionResult); err != nil || len(subscriptionResult) != 2 {
+		t.Fatalf("unexpected standard Stratum subscription result: %s", subscription.Result)
+	}
+	var extraNonce string
+	if err := json.Unmarshal(subscriptionResult[1], &extraNonce); err != nil || len(extraNonce) != 6 {
+		t.Fatalf("invalid standard Stratum extranonce: %s", subscriptionResult[1])
+	}
+
+	authorization := call(2, "mining.authorize", []string{login + ".rig2", "x"})
+	var authorized bool
+	if err := json.Unmarshal(authorization.Result, &authorized); err != nil || !authorized {
+		t.Fatalf("standard Stratum authorization failed: %s", authorization.Result)
+	}
+
+	_ = readMessage("mining.set_difficulty", 0)
+	notify := readMessage("mining.notify", 0)
+	if notify.Method != "mining.notify" || len(notify.Params) != 5 {
+		t.Fatalf("unexpected standard Stratum job notification: method=%s params=%v", notify.Method, notify.Params)
+	}
+	var jobID string
+	if err := json.Unmarshal(notify.Params[0], &jobID); err != nil {
+		t.Fatalf("decode standard Stratum job ID: %v", err)
+	}
+
+	minerNonce := "0000000000"
+
+	submission := call(3, "mining.submit", []string{login + ".rig2", jobID, minerNonce})
+	var accepted bool
+	if err := json.Unmarshal(submission.Result, &accepted); err != nil {
+		t.Fatalf("decode standard Stratum submit result %s: %v", submission.Result, err)
+	}
+	return accepted
 }

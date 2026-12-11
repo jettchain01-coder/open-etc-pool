@@ -50,6 +50,22 @@ func hashPassword(password string) (string, error) {
 	return encoded, nil
 }
 
+func hashPasswordWithConfig(password string, cfg Config) (string, error) {
+	if len(password) < 12 || len(password) > 128 {
+		return "", fmt.Errorf("password must be between 12 and 128 bytes")
+	}
+	if err := cfg.Validate(); err != nil {
+		return "", fmt.Errorf("invalid password configuration: %w", err)
+	}
+	salt := make([]byte, passwordSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash := argon2.IDKey([]byte(password), salt, cfg.PasswordTime, cfg.PasswordMemory, cfg.PasswordThreads, passwordKeyLen)
+	encoded := fmt.Sprintf("argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", cfg.PasswordMemory, cfg.PasswordTime, cfg.PasswordThreads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(hash))
+	return encoded, nil
+}
+
 func verifyPassword(password, encoded string) bool {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 5 || parts[0] != "argon2id" || parts[1] != "v=19" {

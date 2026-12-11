@@ -620,3 +620,39 @@ func TestConcurrentDuplicateBlockSubmissions(t *testing.T) {
 		t.Fatalf("blocksFound=%d err=%v; want 1", blocksFound, err)
 	}
 }
+
+func TestGetRoundSharesRejectsInvalidValues(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"malformed", "not-a-number"},
+		{"negative", "-5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reset()
+			key := r.formatRound(100, "test-nonce")
+			if err := r.client.HSet(ctx, key, "miner1", tc.value).Err(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.GetRoundShares(100, "test-nonce"); err == nil {
+				t.Fatalf("expected error for %q", tc.value)
+			}
+		})
+	}
+}
+
+func TestGetRoundSharesAcceptsValidValues(t *testing.T) {
+	reset()
+	key := r.formatRound(100, "test-nonce")
+	if err := r.client.HSet(ctx, key, "miner1", "25", "miner2", "0").Err(); err != nil {
+		t.Fatal(err)
+	}
+	shares, err := r.GetRoundShares(100, "test-nonce")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shares["miner1"] != 25 || shares["miner2"] != 0 {
+		t.Fatalf("unexpected round shares: %v", shares)
+	}
+}

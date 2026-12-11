@@ -68,7 +68,7 @@ func (b *BlockData) RoundKey() string {
 }
 
 func (b *BlockData) key() string {
-	return join(b.UncleHeight, b.Orphan, b.Nonce, b.serializeHash(), b.Timestamp, b.Difficulty, b.TotalShares, b.Reward)
+	return join(b.UncleHeight, b.Orphan, b.Nonce, b.serializeHash(), b.Timestamp, b.Difficulty, b.TotalShares, b.Reward, b.PowHash, b.MixDigest)
 }
 
 type Miner struct {
@@ -230,6 +230,12 @@ func (r *RedisClient) checkPoWExist(height uint64, params []string) (bool, error
 }
 
 func (r *RedisClient) WriteShare(login, id string, params []string, diff int64, height uint64, window time.Duration) (bool, error) {
+	if len(params) != 3 {
+		return false, fmt.Errorf("invalid proof parameters: expected 3, got %d", len(params))
+	}
+	if diff <= 0 {
+		return false, fmt.Errorf("invalid share difficulty")
+	}
 	powKey := r.formatKey("pow")
 	proof := strings.Join(params, ":")
 
@@ -274,14 +280,79 @@ func (r *RedisClient) WriteShare(login, id string, params []string, diff int64, 
 	return false, fmt.Errorf("WriteShare: Redis transaction conflict after %d retries", maxRetries)
 }
 
+// HasBlockProofOrHash checks whether a submitted proof is already represented
+// in the recent proof set, candidate queue, or canonical block history. The
+// hash check keeps journal replay idempotent even after the short PoW dedupe
+// window has expired.
+func (r *RedisClient) HasBlockProofOrHash(params []string, blockHash string, height uint64) (bool, error) {
+	if len(params) != 3 {
+		return false, fmt.Errorf("block proof must contain nonce, pow hash, and mix digest")
+	}
+	proof := strings.Join(params, ":")
+	if _, err := r.client.ZScore(ctx, r.formatKey("pow"), proof).Result(); err == nil {
+		return true, nil
+	} else if err != redis.Nil {
+		return false, err
+	}
+	candidates, err := r.client.ZRange(ctx, r.formatKey("blocks", "candidates"), 0, -1).Result()
+	if err != nil {
+		return false, err
+	}
+	prefix := proof + ":"
+	for _, candidate := range candidates {
+		if strings.HasPrefix(candidate, prefix) {
+			return true, nil
+		}
+	}
+	for _, key := range []string{r.formatKey("blocks", "immature"), r.formatKey("blocks", "matured")} {
+		rows, err := r.client.ZRangeWithScores(ctx, key, 0, -1).Result()
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			member, ok := row.Member.(string)
+			if !ok {
+				continue
+			}
+			fields := strings.Split(member, ":")
+			if len(fields) < 4 {
+				continue
+			}
+			if blockHash != "" && strings.EqualFold(fields[3], blockHash) {
+				return true, nil
+			}
+			if len(fields) >= 10 && fields[8] != "" && fields[9] != "" {
+				if strings.EqualFold(fields[2], params[0]) && strings.EqualFold(fields[8], params[1]) && strings.EqualFold(fields[9], params[2]) {
+					return true, nil
+				}
+				continue
+			}
+			// Legacy records lack proof fields; retain the conservative nonce and height guard.
+			if strings.EqualFold(fields[2], params[0]) {
+				storedHeight := uint64(row.Score)
+				low := uint64(0)
+				if height > 16 {
+					low = height - 16
+				}
+				if storedHeight >= low && (storedHeight <= height || storedHeight-height <= 16) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
 func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, roundDiff *big.Int, height uint64, window time.Duration) (bool, error) {
+	if len(params) != 3 {
+		return false, fmt.Errorf("invalid proof parameters: expected 3, got %d", len(params))
+	}
+	if diff <= 0 {
+		return false, fmt.Errorf("invalid share difficulty")
+	}
 	if roundDiff == nil || roundDiff.Sign() <= 0 {
 		return false, fmt.Errorf("invalid network difficulty")
 	}
-	if len(params) == 0 {
-		return false, fmt.Errorf("missing proof parameters")
-	}
-
 	powKey := r.formatKey("pow")
 	roundKey := r.formatKey("shares", "roundCurrent")
 	proof := strings.Join(params, ":")
@@ -305,9 +376,23 @@ func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, 
 				return err
 			}
 
+			if diff <= 0 {
+				return fmt.Errorf("invalid block share difficulty")
+			}
+
 			totalShares := diff
-			for _, v := range roundCurrent {
-				n, _ := strconv.ParseInt(v, 10, 64)
+			maxInt64 := int64(^uint64(0) >> 1)
+			for miner, v := range roundCurrent {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					return fmt.Errorf("invalid share count for miner %q: %w", miner, err)
+				}
+				if n < 0 {
+					return fmt.Errorf("negative share count for miner %q", miner)
+				}
+				if totalShares > maxInt64-n {
+					return fmt.Errorf("total round shares overflow int64")
+				}
 				totalShares += n
 			}
 
@@ -411,12 +496,18 @@ func (r *RedisClient) GetImmatureBlocks(maxHeight int64) ([]*BlockData, error) {
 func (r *RedisClient) GetRoundShares(height int64, nonce string) (map[string]int64, error) {
 	result := make(map[string]int64)
 	cmd := r.client.HGetAll(ctx, r.formatRound(height, nonce))
-	if cmd.Err() != nil {
-		return nil, cmd.Err()
+	sharesMap, err := cmd.Result()
+	if err != nil {
+		return nil, err
 	}
-	sharesMap, _ := cmd.Result()
 	for login, v := range sharesMap {
-		n, _ := strconv.ParseInt(v, 10, 64)
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid round share for miner %q: %w", login, err)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("negative round share for miner %q: %d", login, n)
+		}
 		result[login] = n
 	}
 	return result, nil
@@ -598,98 +689,313 @@ func (r *RedisClient) GetPendingPaymentNonce(login string, amount int64) (uint64
 }
 
 func (r *RedisClient) WriteImmatureBlock(block *BlockData, roundRewards map[string]int64) error {
-	_, err := r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
-		r.writeImmatureBlock(tx, block)
-		total := int64(0)
-		for login, amount := range roundRewards {
-			total += amount
-			tx.HIncrBy(ctx, r.formatKey("miners", login), "immature", amount)
-			tx.HSetNX(ctx, r.formatKey("credits", "immature", block.Height, block.Hash), login, strconv.FormatInt(amount, 10))
+	if block == nil {
+		return fmt.Errorf("cannot immature a nil block")
+	}
+	if block.candidateKey == "" {
+		return fmt.Errorf("cannot immature block without its candidate queue key")
+	}
+
+	candidatesKey := r.formatKey("blocks", "candidates")
+	creditKey := r.formatKey("credits", "immature", block.Height, block.Hash)
+	maxInt64 := int64(^uint64(0) >> 1)
+	totalRewards := int64(0)
+	for login, amount := range roundRewards {
+		if login == "" || amount < 0 || totalRewards > maxInt64-amount {
+			return fmt.Errorf("invalid or overflowing immature reward for %q", login)
 		}
-		tx.HIncrBy(ctx, r.formatKey("finances"), "immature", total)
-		return nil
-	})
-	return err
+		totalRewards += amount
+	}
+
+	// Candidate membership is the one-time processing gate. WATCH protects
+	// candidate removal and all reward credits as one retry-safe transition.
+	const maxRetries = 100
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
+			_, err := tx.ZScore(ctx, candidatesKey, block.candidateKey).Result()
+			if err == redis.Nil {
+				// Already processed or no longer a candidate: do not credit again.
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if existing, err := tx.Exists(ctx, creditKey).Result(); err != nil {
+				return err
+			} else if existing != 0 {
+				// A concurrent call may have committed this candidate already.
+				// Accept only an exact ledger match, and never credit it twice.
+				storedRewards, err := tx.HGetAll(ctx, creditKey).Result()
+				if err != nil {
+					return err
+				}
+				if len(storedRewards) != len(roundRewards) {
+					return fmt.Errorf("immature credit ledger mismatch for candidate %s", block.candidateKey)
+				}
+				for login, amount := range roundRewards {
+					if stored, ok := storedRewards[login]; !ok || stored != strconv.FormatInt(amount, 10) {
+						return fmt.Errorf("immature credit ledger mismatch for miner %s on candidate %s", login, block.candidateKey)
+					}
+				}
+				_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+					pipe.ZRem(ctx, candidatesKey, block.candidateKey)
+					return nil
+				})
+				return err
+			}
+
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				r.writeImmatureBlock(pipe, block)
+				for login, amount := range roundRewards {
+					pipe.HIncrBy(ctx, r.formatKey("miners", login), "immature", amount)
+					pipe.HSetNX(ctx, creditKey, login, strconv.FormatInt(amount, 10))
+				}
+				pipe.HIncrBy(ctx, r.formatKey("finances"), "immature", totalRewards)
+				return nil
+			})
+			return err
+		}, candidatesKey, creditKey)
+
+		if err == redis.TxFailedErr {
+			continue
+		}
+		return err
+	}
+	return fmt.Errorf("immature block transaction exceeded %d retries", maxRetries)
 }
 
 func (r *RedisClient) WriteMaturedBlock(block *BlockData, roundRewards map[string]int64) error {
+	if block == nil || block.immatureKey == "" {
+		return fmt.Errorf("cannot mature block without its immature queue key")
+	}
+
 	creditKey := r.formatKey("credits", "immature", block.RoundHeight, block.Hash)
+	immatureBlocksKey := r.formatKey("blocks", "immature")
+	maturedCreditKey := r.formatKey("credits", block.Height, block.Hash)
 	ts := util.MakeTimestamp() / 1000
 	value := join(block.Hash, ts, block.Reward)
 
-	return r.client.Watch(ctx, func(tx *redis.Tx) error {
-		// Must decrement immatures using existing log entry
-		immatureCredits, err := tx.HGetAll(ctx, creditKey).Result()
-		if err != nil {
+	const maxRetries = 20
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
+			_, err := tx.ZScore(ctx, immatureBlocksKey, block.immatureKey).Result()
+			if err == redis.Nil {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+
+			immatureCredits, err := tx.HGetAll(ctx, creditKey).Result()
+			if err != nil {
+				return err
+			}
+			if len(immatureCredits) != len(roundRewards) {
+				return fmt.Errorf("immature/matured reward ledger size mismatch for block %s", block.Hash)
+			}
+			for login, expected := range roundRewards {
+				stored, ok := immatureCredits[login]
+				if !ok || stored != strconv.FormatInt(expected, 10) {
+					return fmt.Errorf("immature/matured reward mismatch for miner %s", login)
+				}
+			}
+			if existing, err := tx.Exists(ctx, maturedCreditKey).Result(); err != nil {
+				return err
+			} else if existing != 0 {
+				return fmt.Errorf("matured credit ledger already exists for block %s", block.Hash)
+			}
+
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				r.writeMaturedBlock(pipe, block)
+				pipe.ZAdd(ctx, r.formatKey("credits", "all"), redis.Z{
+					Score: float64(block.Height), Member: value,
+				})
+
+				totalImmature := int64(0)
+				for login, amountString := range immatureCredits {
+					amount, parseErr := strconv.ParseInt(amountString, 10, 64)
+					if parseErr != nil || amount < 0 || totalImmature > int64(^uint64(0)>>1)-amount {
+						return fmt.Errorf("invalid immature credit for %s", login)
+					}
+					totalImmature += amount
+					pipe.HIncrBy(ctx, r.formatKey("miners", login), "immature", -amount)
+				}
+
+				total := int64(0)
+				for login, amount := range roundRewards {
+					if amount < 0 || total > int64(^uint64(0)>>1)-amount {
+						return fmt.Errorf("invalid matured reward for %s", login)
+					}
+					total += amount
+					pipe.HIncrBy(ctx, r.formatKey("miners", login), "balance", amount)
+					pipe.HSet(ctx, maturedCreditKey,
+						login, strconv.FormatInt(amount, 10))
+				}
+
+				pipe.Del(ctx, creditKey)
+				pipe.HIncrBy(ctx, r.formatKey("finances"), "balance", total)
+				pipe.HIncrBy(ctx, r.formatKey("finances"), "immature", -totalImmature)
+				pipe.HSet(ctx, r.formatKey("finances"), "lastCreditHeight",
+					strconv.FormatInt(block.Height, 10))
+				pipe.HSet(ctx, r.formatKey("finances"), "lastCreditHash", block.Hash)
+				pipe.HIncrBy(ctx, r.formatKey("finances"), "totalMined", block.RewardInShannon())
+				return nil
+			})
 			return err
+		}, immatureBlocksKey, creditKey, maturedCreditKey)
+
+		if err == redis.TxFailedErr {
+			time.Sleep(5 * time.Millisecond)
+			continue
 		}
-		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			r.writeMaturedBlock(pipe, block)
-			pipe.ZAdd(ctx, r.formatKey("credits", "all"), redis.Z{Score: float64(block.Height), Member: value})
-
-			// Decrement immature balances
-			totalImmature := int64(0)
-			for login, amountString := range immatureCredits {
-				amount, _ := strconv.ParseInt(amountString, 10, 64)
-				totalImmature += amount
-				pipe.HIncrBy(ctx, r.formatKey("miners", login), "immature", (amount * -1))
-			}
-
-			// Increment balances
-			total := int64(0)
-			for login, amount := range roundRewards {
-				total += amount
-				// NOTICE: Maybe expire round reward entry in 604800 (a week)?
-				pipe.HIncrBy(ctx, r.formatKey("miners", login), "balance", amount)
-				pipe.HSetNX(ctx, r.formatKey("credits", block.Height, block.Hash), login, strconv.FormatInt(amount, 10))
-			}
-			pipe.Del(ctx, creditKey)
-			pipe.HIncrBy(ctx, r.formatKey("finances"), "balance", total)
-			pipe.HIncrBy(ctx, r.formatKey("finances"), "immature", (totalImmature * -1))
-			pipe.HSet(ctx, r.formatKey("finances"), "lastCreditHeight", strconv.FormatInt(block.Height, 10))
-			pipe.HSet(ctx, r.formatKey("finances"), "lastCreditHash", block.Hash)
-			pipe.HIncrBy(ctx, r.formatKey("finances"), "totalMined", block.RewardInShannon())
-			return nil
-		})
 		return err
-	}, creditKey)
+	}
+
+	return fmt.Errorf("WriteMaturedBlock: Redis transaction conflict after %d retries", maxRetries)
 }
 
 func (r *RedisClient) WriteOrphan(block *BlockData) error {
+	if block == nil || block.immatureKey == "" {
+		return fmt.Errorf("cannot orphan block without its immature queue key")
+	}
+
+	// The finalized history key serializes the Orphan flag. Set it before
+	// writeMaturedBlock stores block.key(), so luck statistics classify it
+	// as an orphan rather than a successfully mined block.
+	block.Orphan = true
+
 	creditKey := r.formatKey("credits", "immature", block.RoundHeight, block.Hash)
+	immatureBlocksKey := r.formatKey("blocks", "immature")
 
-	return r.client.Watch(ctx, func(tx *redis.Tx) error {
-		// Must decrement immatures using existing log entry
-		immatureCredits, err := tx.HGetAll(ctx, creditKey).Result()
-		if err != nil {
-			return err
-		}
-		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			r.writeMaturedBlock(pipe, block)
-
-			// Decrement immature balances
-			totalImmature := int64(0)
-			for login, amountString := range immatureCredits {
-				amount, _ := strconv.ParseInt(amountString, 10, 64)
-				totalImmature += amount
-				pipe.HIncrBy(ctx, r.formatKey("miners", login), "immature", (amount * -1))
+	const maxRetries = 20
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
+			_, err := tx.ZScore(ctx, immatureBlocksKey, block.immatureKey).Result()
+			if err == redis.Nil {
+				return nil
 			}
-			pipe.Del(ctx, creditKey)
-			pipe.HIncrBy(ctx, r.formatKey("finances"), "immature", (totalImmature * -1))
-			return nil
-		})
+			if err != nil {
+				return err
+			}
+
+			immatureCredits, err := tx.HGetAll(ctx, creditKey).Result()
+			if err != nil {
+				return err
+			}
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				r.writeMaturedBlock(pipe, block)
+
+				totalImmature := int64(0)
+				for login, amountString := range immatureCredits {
+					amount, parseErr := strconv.ParseInt(amountString, 10, 64)
+					if parseErr != nil || amount < 0 || totalImmature > int64(^uint64(0)>>1)-amount {
+						return fmt.Errorf("invalid immature credit for %s", login)
+					}
+					totalImmature += amount
+					pipe.HIncrBy(ctx, r.formatKey("miners", login), "immature", -amount)
+				}
+
+				pipe.Del(ctx, creditKey)
+				pipe.HIncrBy(ctx, r.formatKey("finances"), "immature", -totalImmature)
+				return nil
+			})
+			return err
+		}, immatureBlocksKey, creditKey)
+
+		if err == redis.TxFailedErr {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
 		return err
-	}, creditKey)
+	}
+
+	return fmt.Errorf("WriteOrphan: Redis transaction conflict after %d retries", maxRetries)
 }
 
 func (r *RedisClient) WritePendingOrphans(blocks []*BlockData) error {
-	_, err := r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
-		for _, block := range blocks {
-			r.writeImmatureBlock(tx, block)
+	// Each transition is atomic. If a later block fails, earlier blocks
+	// can safely be encountered again when the batch is retried.
+	const stageOrphanScript = `
+local candidatesType = redis.call('TYPE', KEYS[1]).ok
+local immatureType = redis.call('TYPE', KEYS[2]).ok
+if candidatesType ~= 'none' and candidatesType ~= 'zset' then return -4 end
+if immatureType ~= 'none' and immatureType ~= 'zset' then return -5 end
+
+local candidate = nil
+if candidatesType == 'zset' then
+    candidate = redis.call('ZSCORE', KEYS[1], ARGV[1])
+end
+if not candidate then
+    if immatureType == 'zset' and redis.call('ZSCORE', KEYS[2], ARGV[2]) then
+        return 0
+    end
+    return -1
+end
+
+if ARGV[4] == '1' then
+    local sourceType = redis.call('TYPE', KEYS[3]).ok
+    local destinationType = redis.call('TYPE', KEYS[4]).ok
+    if sourceType == 'hash' and destinationType == 'none' then
+        redis.call('RENAME', KEYS[3], KEYS[4])
+    elseif sourceType == 'none' and destinationType == 'hash' then
+        -- The round key was already moved by an earlier implementation.
+    else
+        return -2
+    end
+end
+
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[2])
+return 1
+`
+	candidatesKey := r.formatKey("blocks", "candidates")
+	immatureKey := r.formatKey("blocks", "immature")
+
+	for _, block := range blocks {
+		if block == nil {
+			return fmt.Errorf("cannot stage a nil orphan block")
 		}
-		return nil
-	})
-	return err
+		if block.candidateKey == "" {
+			return fmt.Errorf("cannot stage orphan without candidate key")
+		}
+
+		block.Orphan = true
+		sourceRound := r.formatRound(block.RoundHeight, block.Nonce)
+		destinationRound := r.formatRound(block.Height, block.Nonce)
+		renameRound := "0"
+		if block.Height != block.RoundHeight {
+			renameRound = "1"
+		}
+
+		result, err := r.client.Eval(
+			ctx,
+			stageOrphanScript,
+			[]string{candidatesKey, immatureKey, sourceRound, destinationRound},
+			block.candidateKey,
+			block.key(),
+			strconv.FormatInt(block.Height, 10),
+			renameRound,
+		).Int()
+		if err != nil {
+			return fmt.Errorf("stage orphan %s: %w", block.candidateKey, err)
+		}
+
+		switch result {
+		case 0, 1:
+			continue
+		case -1:
+			return fmt.Errorf("orphan candidate %s is neither pending nor staged", block.candidateKey)
+		case -2:
+			return fmt.Errorf("round-share key missing, wrong type, or destination conflict for orphan %s", block.candidateKey)
+		case -4:
+			return fmt.Errorf("candidates key has the wrong Redis type")
+		case -5:
+			return fmt.Errorf("immature key has the wrong Redis type")
+		default:
+			return fmt.Errorf("unexpected orphan staging result %d for %s", result, block.candidateKey)
+		}
+	}
+	return nil
 }
 
 func (r *RedisClient) writeImmatureBlock(tx redis.Pipeliner, block *BlockData) {
@@ -1020,6 +1326,13 @@ func convertBlockResults(rows ...*redis.ZSliceCmd) []*BlockData {
 			if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 				continue
 			}
+			powHash, mixDigest := "", ""
+			if len(fields) > 8 {
+				powHash = fields[8]
+			}
+			if len(fields) > 9 {
+				mixDigest = fields[9]
+			}
 			block := BlockData{
 				Height:         int64(v.Score),
 				RoundHeight:    int64(v.Score),
@@ -1027,6 +1340,8 @@ func convertBlockResults(rows ...*redis.ZSliceCmd) []*BlockData {
 				Uncle:          uncleHeight > 0,
 				Orphan:         orphan,
 				Nonce:          fields[2],
+				PowHash:        powHash,
+				MixDigest:      mixDigest,
 				Hash:           fields[3],
 				Timestamp:      timestamp,
 				Difficulty:     difficulty,
