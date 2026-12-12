@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,8 +49,9 @@ const (
 
 // startMockNode serves just enough JSON-RPC for the pool: getWork (also the
 // health check), the pending block, and submitWork.
-func startMockNode() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func startMockNode() (*httptest.Server, *atomic.Int32) {
+	var blockSubmissions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string `json:"method"`
 		}
@@ -58,13 +62,17 @@ func startMockNode() *httptest.Server {
 		switch req.Method {
 		case "eth_getWork":
 			result = []string{e2eHeader, e2eSeed, e2eWorkTarget}
+		case "eth_blockNumber":
+			result = "0x0" // miner calculates height 1; pending block is height 1
 		case "eth_getBlockByNumber":
 			result = map[string]string{"number": e2eBlockNumber, "difficulty": "0x1"}
 		case "eth_submitWork":
-			result = true
+			blockSubmissions.Add(1)
+			result = false // this test must never accept or create a block
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": 0, "jsonrpc": "2.0", "result": result})
 	}))
+	return server, &blockSubmissions
 }
 
 func e2eConfig(upstreamURL string) *Config {
@@ -128,7 +136,7 @@ func TestEndToEndMining(t *testing.T) {
 		backend.Client().Del(ctx, keys...)
 	}
 
-	node := startMockNode()
+	node, blockSubmissions := startMockNode()
 	defer node.Close()
 
 	cfg := e2eConfig(node.URL)
@@ -168,15 +176,45 @@ func TestEndToEndMining(t *testing.T) {
 	if !standardStratumMine(t, e2eStratumAddr, e2eLogin) {
 		t.Fatal("standard Stratum share was rejected")
 	}
+
 	t.Log("standard Stratum share accepted")
 
-	// --- All three shares must have reached Redis ---
+	// --- Ingress 4: actual compiled CPU miner ---
+	minerPath := filepath.Join(t.TempDir(), "midnight-cpu-miner")
+	build := exec.Command("go", "build", "-o", minerPath, "../cmd/midnight-cpu-miner")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build actual CPU miner: %v\n%s", err, output)
+	}
+
+	minerCtx, cancelMiner := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancelMiner()
+
+	minerCmd := exec.CommandContext(minerCtx, minerPath)
+	minerCmd.Env = append(os.Environ(),
+		"MIDNIGHT_STRATUM_HOST=127.0.0.1",
+		"MIDNIGHT_STRATUM_PORT="+strings.Split(e2eStratumAddr, ":")[1],
+		"MIDNIGHT_WALLET="+e2eLogin+".rigcpu",
+		"MIDNIGHT_PASSWORD=x",
+		"MIDNIGHT_RPC="+node.URL,
+	)
+	minerOutput, minerErr := minerCmd.CombinedOutput()
+	if !strings.Contains(string(minerOutput), "SHARE ACCEPTED by MIDNIGHT POOL") {
+		t.Fatalf("actual CPU miner did not get an accepted share (err=%v):\n%s",
+			minerErr, minerOutput)
+	}
+	t.Log("actual CPU miner share accepted")
+
+	if got := blockSubmissions.Load(); got != 0 {
+		t.Fatalf("mock node received %d block submissions; want zero", got)
+	}
+
+	// --- All four shares must have reached Redis ---
 	stats, err := backend.GetMinerStats(e2eLogin, 30)
 	if err != nil {
 		t.Fatalf("GetMinerStats: %v", err)
 	}
-	if rs, _ := stats["roundShares"].(int64); rs != 3 {
-		t.Fatalf("round shares in Redis = %v, want 3 (HTTP, legacy Stratum, standard Stratum)", stats["roundShares"])
+	if rs, _ := stats["roundShares"].(int64); rs != 4 {
+		t.Fatalf("round shares in Redis = %v, want 4 (HTTP, legacy Stratum, standard Stratum, actual CPU miner)", stats["roundShares"])
 	}
 }
 
