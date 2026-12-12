@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -22,10 +23,11 @@ var (
 )
 
 type standardStratumJob struct {
-	header   string
-	seed     string
-	height   uint64
-	template *BlockTemplate
+	header     string
+	seed       string
+	height     uint64
+	template   *BlockTemplate
+	difficulty int64
 }
 
 // handleStandardStratum implements the common Ethereum Stratum methods on the
@@ -89,6 +91,7 @@ func (s *ProxyServer) handleStandardStratum(cs *Session, req *StratumReq) error 
 		cs.login = login
 		cs.worker = worker
 		cs.authorized = true
+		cs.varDiff = newSessionVarDiff(s.config.Proxy.VarDiff, s.config.Proxy.Difficulty)
 		subscribed := cs.subscribed
 		cs.Unlock()
 
@@ -151,7 +154,11 @@ func (s *ProxyServer) handleStandardStratum(cs *Session, req *StratumReq) error 
 		mixDigest, _ := verifier.Compute(job.height, common.HexToHash(job.header), nonce)
 		shareParams := []string{nonceHex, job.header, mixDigest.Hex()}
 
-		exist, valid := s.processShare(login, worker, cs.ip, job.template, shareParams)
+		shareDifficulty := job.difficulty
+		if shareDifficulty < 1 {
+			shareDifficulty = effectiveShareDifficulty(login, worker, s.config.Proxy.Difficulty)
+		}
+		exist, valid := s.processShareWithDifficulty(login, worker, cs.ip, job.template, shareParams, shareDifficulty)
 		policyOK := s.policy.ApplySharePolicy(cs.ip, !exist && valid)
 		if exist {
 			return cs.sendStandardResponse(req.Id, false, standardStratumError(22, "Duplicate share"))
@@ -162,10 +169,51 @@ func (s *ProxyServer) handleStandardStratum(cs *Session, req *StratumReq) error 
 		if !policyOK {
 			return cs.sendStandardResponse(req.Id, false, standardStratumError(23, "Share policy limit reached"))
 		}
-		return cs.sendStandardResponse(req.Id, true, nil)
+		if err := cs.sendStandardResponse(req.Id, true, nil); err != nil {
+			return err
+		}
+		cs.Lock()
+		controller := cs.varDiff
+		cs.Unlock()
+		if controller != nil {
+			before := effectiveShareDifficulty(login, worker, controller.Difficulty())
+			after := controller.RecordAcceptedShare(time.Now())
+			if effectiveShareDifficulty(login, worker, after) != before {
+				return s.sendStandardStratumJob(cs, job.template)
+			}
+		}
+		return nil
 	}
 
 	return cs.sendStandardResponse(req.Id, nil, standardStratumError(-1, "Unsupported Stratum method"))
+}
+
+func newSessionVarDiff(cfg VarDiffConfig, poolDifficulty int64) *VarDiffController {
+	if !cfg.Enabled {
+		return nil
+	}
+	if poolDifficulty < 1 {
+		poolDifficulty = 1
+	}
+	initial := cfg.InitialDifficulty
+	if initial < 1 {
+		initial = poolDifficulty
+	}
+	minimum := cfg.MinDifficulty
+	if minimum < 1 {
+		minimum = 1
+	}
+	maximum := cfg.MaxDifficulty
+	if maximum < 1 {
+		maximum = poolDifficulty
+	}
+	target := 30 * time.Second
+	if cfg.TargetShareTime != "" {
+		if parsed, err := time.ParseDuration(cfg.TargetShareTime); err == nil && parsed > 0 {
+			target = parsed
+		}
+	}
+	return NewVarDiffController(initial, minimum, maximum, target, cfg.RetargetWindow)
 }
 
 func standardStratumParams(raw json.RawMessage) ([]string, error) {
@@ -212,13 +260,20 @@ func (s *ProxyServer) sendStandardStratumJob(cs *Session, template *BlockTemplat
 	if template == nil || template.Header == "" || template.Seed == "" || s.isSick() {
 		return nil
 	}
-
 	cs.Lock()
 	ready := cs.standardStratum && cs.subscribed && cs.authorized
+	login, worker := cs.login, cs.worker
+	controller := cs.varDiff
 	cs.Unlock()
 	if !ready {
 		return nil
 	}
+
+	difficulty := s.config.Proxy.Difficulty
+	if controller != nil {
+		difficulty = controller.Difficulty()
+	}
+	difficulty = effectiveShareDifficulty(login, worker, difficulty)
 
 	jobID := fmt.Sprintf("%x", standardStratumJobSequence.Add(1))
 	cs.Lock()
@@ -226,10 +281,11 @@ func (s *ProxyServer) sendStandardStratumJob(cs *Session, template *BlockTemplat
 		cs.jobs = make(map[string]standardStratumJob)
 	}
 	cs.jobs[jobID] = standardStratumJob{
-		header:   template.Header,
-		seed:     template.Seed,
-		height:   template.Height,
-		template: template,
+		header:     template.Header,
+		seed:       template.Seed,
+		height:     template.Height,
+		template:   template,
+		difficulty: difficulty,
 	}
 	for len(cs.jobs) > 64 {
 		for old := range cs.jobs {
@@ -238,8 +294,7 @@ func (s *ProxyServer) sendStandardStratumJob(cs *Session, template *BlockTemplat
 		}
 	}
 	cs.Unlock()
-
-	if err := cs.sendStandardNotification("mining.set_difficulty", []interface{}{float64(s.config.Proxy.Difficulty)}); err != nil {
+	if err := cs.sendStandardNotification("mining.set_difficulty", []interface{}{float64(difficulty)}); err != nil {
 		return err
 	}
 	return cs.sendStandardNotification("mining.notify", []interface{}{

@@ -140,6 +140,7 @@ func TestEndToEndMining(t *testing.T) {
 	defer node.Close()
 
 	cfg := e2eConfig(node.URL)
+	cfg.Proxy.VarDiff = VarDiffConfig{Enabled: true, InitialDifficulty: 1, MinDifficulty: 1, MaxDifficulty: 8, TargetShareTime: "1h", RetargetWindow: 2}
 	cfg.BlockJournalPath = filepath.Join(t.TempDir(), "block-journal.jsonl")
 	proxy := NewProxy(cfg, backend) // fetches template + starts stratum listener
 	go proxy.Start()                // HTTP listener
@@ -208,13 +209,13 @@ func TestEndToEndMining(t *testing.T) {
 		t.Fatalf("mock node received %d block submissions; want zero", got)
 	}
 
-	// --- All four shares must have reached Redis ---
+	// --- All six shares must have reached Redis ---
 	stats, err := backend.GetMinerStats(e2eLogin, 30)
 	if err != nil {
 		t.Fatalf("GetMinerStats: %v", err)
 	}
-	if rs, _ := stats["roundShares"].(int64); rs != 4 {
-		t.Fatalf("round shares in Redis = %v, want 4 (HTTP, legacy Stratum, standard Stratum, actual CPU miner)", stats["roundShares"])
+	if rs, _ := stats["roundShares"].(int64); rs != 6 {
+		t.Fatalf("round shares in Redis = %v, want 6 (HTTP, legacy Stratum, three standard Stratum shares, actual CPU miner)", stats["roundShares"])
 	}
 }
 
@@ -362,8 +363,14 @@ func standardStratumMine(t *testing.T, addr, login string) bool {
 	if err := json.Unmarshal(authorization.Result, &authorized); err != nil || !authorized {
 		t.Fatalf("standard Stratum authorization failed: %s", authorization.Result)
 	}
-
-	_ = readMessage("mining.set_difficulty", 0)
+	initialDifficulty := readMessage("mining.set_difficulty", 0)
+	if initialDifficulty.Method != "mining.set_difficulty" || len(initialDifficulty.Params) != 1 {
+		t.Fatalf("unexpected initial difficulty: %+v", initialDifficulty)
+	}
+	var initialDiff float64
+	if err := json.Unmarshal(initialDifficulty.Params[0], &initialDiff); err != nil || initialDiff != 1 {
+		t.Fatalf("initial difficulty = %v, want 1", initialDifficulty.Params)
+	}
 	notify := readMessage("mining.notify", 0)
 	if notify.Method != "mining.notify" || len(notify.Params) != 5 {
 		t.Fatalf("unexpected standard Stratum job notification: method=%s params=%v", notify.Method, notify.Params)
@@ -372,13 +379,37 @@ func standardStratumMine(t *testing.T, addr, login string) bool {
 	if err := json.Unmarshal(notify.Params[0], &jobID); err != nil {
 		t.Fatalf("decode standard Stratum job ID: %v", err)
 	}
-
-	minerNonce := "0000000000"
-
-	submission := call(3, "mining.submit", []string{login + ".rig2", jobID, minerNonce})
-	var accepted bool
-	if err := json.Unmarshal(submission.Result, &accepted); err != nil {
-		t.Fatalf("decode standard Stratum submit result %s: %v", submission.Result, err)
+	for i := 0; i < 3; i++ {
+		minerNonce := fmt.Sprintf("%010x", i+1)
+		submission := call(3+i, "mining.submit", []string{login + ".rig2", jobID, minerNonce})
+		var accepted bool
+		if err := json.Unmarshal(submission.Result, &accepted); err != nil {
+			t.Fatalf("decode standard Stratum submit result %s: %v", submission.Result, err)
+		}
+		if !accepted {
+			t.Fatalf("Standard Stratum share %d rejected", i+1)
+		}
 	}
-	return accepted
+
+	retarget := readMessage("mining.set_difficulty", 0)
+	if retarget.Method != "mining.set_difficulty" || len(retarget.Params) != 1 {
+		t.Fatalf("missing retarget difficulty: %+v", retarget)
+	}
+	var retargetDiff float64
+	if err := json.Unmarshal(retarget.Params[0], &retargetDiff); err != nil || retargetDiff != 2 {
+		t.Fatalf("retarget difficulty = %v, want 2", retarget.Params)
+	}
+
+	replacement := readMessage("mining.notify", 0)
+	if replacement.Method != "mining.notify" || len(replacement.Params) != 5 {
+		t.Fatalf("missing replacement job: %+v", replacement)
+	}
+	var replacementJobID string
+	if err := json.Unmarshal(replacement.Params[0], &replacementJobID); err != nil {
+		t.Fatalf("decode replacement job ID: %v", err)
+	}
+	if replacementJobID == jobID {
+		t.Fatal("retarget did not issue a new job ID")
+	}
+	return true
 }

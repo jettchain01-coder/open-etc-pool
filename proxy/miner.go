@@ -3,6 +3,7 @@ package proxy
 import (
 	"log"
 	"math/big"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +39,24 @@ func getHasher(network string) *etchash.Etchash {
 	return hasher
 }
 
+func effectiveShareDifficulty(login, worker string, fallback int64) int64 {
+	target := strings.TrimSpace(os.Getenv("MIDNIGHT_POOL_SHARE_OVERRIDE_WORKER"))
+	if target == "" || !strings.EqualFold(target, login+"."+worker) {
+		return fallback
+	}
+	raw := strings.TrimSpace(os.Getenv("MIDNIGHT_POOL_SHARE_OVERRIDE_DIFFICULTY"))
+	difficulty, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || difficulty < 1 {
+		return fallback
+	}
+	return difficulty
+}
+
 func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, params []string) (bool, bool) {
+	return s.processShareWithDifficulty(login, id, ip, t, params, effectiveShareDifficulty(login, id, s.config.Proxy.Difficulty))
+}
+
+func (s *ProxyServer) processShareWithDifficulty(login, id, ip string, t *BlockTemplate, params []string, shareDiff int64) (bool, bool) {
 	if s.blockRecoveryBlocked.Load() {
 		log.Printf("Mining share rejected while accepted/ambiguous block accounting is being recovered")
 		metrics.ShareOutcome(metrics.ShareBackendError)
@@ -67,7 +85,6 @@ func (s *ProxyServer) processShare(login, id, ip string, t *BlockTemplate, param
 		metrics.ShareOutcome(metrics.ShareMalformed)
 		return false, false
 	}
-	shareDiff := s.config.Proxy.Difficulty
 
 	h, ok := t.headers[hashNoNonce]
 	if !ok {

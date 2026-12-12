@@ -34,15 +34,16 @@ type MetricsConfig struct {
 }
 
 type Proxy struct {
-	Enabled              bool   `json:"enabled"`
-	Listen               string `json:"listen"`
-	LimitHeadersSize     int    `json:"limitHeadersSize"`
-	LimitBodySize        int64  `json:"limitBodySize"`
-	BehindReverseProxy   bool   `json:"behindReverseProxy"`
-	BlockRefreshInterval string `json:"blockRefreshInterval"`
-	Difficulty           int64  `json:"difficulty"`
-	StateUpdateInterval  string `json:"stateUpdateInterval"`
-	HashrateExpiration   string `json:"hashrateExpiration"`
+	Enabled              bool          `json:"enabled"`
+	Listen               string        `json:"listen"`
+	LimitHeadersSize     int           `json:"limitHeadersSize"`
+	LimitBodySize        int64         `json:"limitBodySize"`
+	BehindReverseProxy   bool          `json:"behindReverseProxy"`
+	BlockRefreshInterval string        `json:"blockRefreshInterval"`
+	Difficulty           int64         `json:"difficulty"`
+	VarDiff              VarDiffConfig `json:"varDiff"`
+	StateUpdateInterval  string        `json:"stateUpdateInterval"`
+	HashrateExpiration   string        `json:"hashrateExpiration"`
 
 	Policy policy.Config `json:"policy"`
 
@@ -52,6 +53,15 @@ type Proxy struct {
 	Stratum Stratum `json:"stratum"`
 
 	StratumNiceHash StratumNiceHash `json:"stratum_nice_hash"`
+}
+
+type VarDiffConfig struct {
+	Enabled           bool   `json:"enabled"`
+	InitialDifficulty int64  `json:"initialDifficulty"`
+	MinDifficulty     int64  `json:"minDifficulty"`
+	MaxDifficulty     int64  `json:"maxDifficulty"`
+	TargetShareTime   string `json:"targetShareTime"`
+	RetargetWindow    int    `json:"retargetWindow"`
 }
 
 type Stratum struct {

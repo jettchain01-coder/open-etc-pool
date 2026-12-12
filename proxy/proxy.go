@@ -72,6 +72,7 @@ type Session struct {
 	subscribed      bool
 	authorized      bool
 	worker          string
+	varDiff         *VarDiffController
 	extranonce      string
 	jobs            map[string]standardStratumJob
 }
