@@ -29,15 +29,33 @@ type ApiConfig struct {
 	PurgeInterval        string `json:"purgeInterval"`
 }
 
+type PublicConfig struct {
+	Network         string  `json:"network"`
+	PoolFee         float64 `json:"poolFee"`
+	PayoutThreshold float64 `json:"payoutThreshold"`
+	UnlockerEnabled bool    `json:"unlockerEnabled"`
+	PayoutsEnabled  bool    `json:"payoutsEnabled"`
+}
+
 type ApiServer struct {
-	config              *ApiConfig
-	backend             *storage.RedisClient
-	hashrateWindow      time.Duration
-	hashrateLargeWindow time.Duration
-	stats               atomic.Value
-	miners              map[string]*Entry
-	minersMu            sync.RWMutex
-	statsIntv           time.Duration
+	publicWorkerSecret     []byte
+	publicConfig           PublicConfig
+	config                 *ApiConfig
+	backend                *storage.RedisClient
+	hashrateWindow         time.Duration
+	hashrateLargeWindow    time.Duration
+	stats                  atomic.Value
+	miners                 map[string]*Entry
+	minersMu               sync.RWMutex
+	statsIntv              time.Duration
+	publicWorkersMu        sync.Mutex
+	publicWorkersCache     atomic.Value
+	publicWorkersUpdatedAt atomic.Int64
+}
+
+// SetPublicWorkerSecret installs the persistent worker identity key.
+func (s *ApiServer) SetPublicWorkerSecret(secret []byte) {
+	s.publicWorkerSecret = append([]byte(nil), secret...)
 }
 
 type Entry struct {
@@ -63,11 +81,16 @@ func toInt64(v interface{}) int64 {
 	return 0
 }
 
-func NewApiServer(cfg *ApiConfig, backend *storage.RedisClient) *ApiServer {
+func NewApiServer(cfg *ApiConfig, backend *storage.RedisClient, publicConfigs ...PublicConfig) *ApiServer {
+	var publicConfig PublicConfig
+	if len(publicConfigs) > 0 {
+		publicConfig = publicConfigs[0]
+	}
 	hashrateWindow := util.MustParseDuration(cfg.HashrateWindow)
 	hashrateLargeWindow := util.MustParseDuration(cfg.HashrateLargeWindow)
 	return &ApiServer{
 		config:              cfg,
+		publicConfig:        publicConfig,
 		backend:             backend,
 		hashrateWindow:      hashrateWindow,
 		hashrateLargeWindow: hashrateLargeWindow,
@@ -121,8 +144,10 @@ func (s *ApiServer) Start() {
 
 func (s *ApiServer) listen() {
 	r := mux.NewRouter()
+	r.HandleFunc("/api/config", s.ConfigIndex).Methods(http.MethodGet)
 	r.HandleFunc("/api/stats", s.StatsIndex)
 	r.HandleFunc("/api/miners", s.MinersIndex)
+	r.HandleFunc("/api/workers", s.WorkersIndex).Methods(http.MethodGet)
 	r.HandleFunc("/api/blocks", s.BlocksIndex)
 	r.HandleFunc("/api/payments", s.PaymentsIndex)
 	r.HandleFunc("/api/accounts/{login:0x[0-9a-fA-F]{40}}", s.AccountIndex)
@@ -130,6 +155,18 @@ func (s *ApiServer) listen() {
 	err := http.ListenAndServe(s.config.Listen, r)
 	if err != nil {
 		log.Fatalf("Failed to start API: %v", err)
+	}
+}
+
+func (s *ApiServer) ConfigIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if err := json.NewEncoder(w).Encode(s.publicConfig); err != nil {
+		log.Println("Error serializing public API configuration:", err)
 	}
 }
 

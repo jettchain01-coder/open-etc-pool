@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -27,6 +29,73 @@ var version = "dev"
 
 var cfg proxy.Config
 var backend *storage.RedisClient
+var publicWorkerSecret []byte
+
+func loadPublicWorkerSecret() ([]byte, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, ".midnight-pool")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return nil, err
+	}
+
+	path := filepath.Join(dir, "public-worker-hmac.key")
+	readKey := func() ([]byte, error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return nil, fmt.Errorf("worker HMAC key must be a regular private file")
+		}
+		key, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if len(key) != 32 {
+			return nil, fmt.Errorf("worker HMAC key must contain exactly 32 bytes")
+		}
+		return key, nil
+	}
+
+	if _, err := os.Lstat(path); err == nil {
+		return readKey()
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		if os.IsExist(err) {
+			return readKey()
+		}
+		return nil, err
+	}
+	n, writeErr := f.Write(key)
+	if writeErr == nil && n != len(key) {
+		writeErr = fmt.Errorf("incomplete worker HMAC key write")
+	}
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return key, nil
+}
 
 func startProxy() {
 	s := proxy.NewProxy(&cfg, backend)
@@ -34,7 +103,15 @@ func startProxy() {
 }
 
 func startApi() {
-	s := api.NewApiServer(&cfg.Api, backend)
+	publicConfig := api.PublicConfig{
+		Network:         cfg.Network,
+		PoolFee:         cfg.BlockUnlocker.PoolFee / 100,
+		PayoutThreshold: float64(cfg.Payouts.Threshold) / 1e9,
+		UnlockerEnabled: cfg.BlockUnlocker.Enabled,
+		PayoutsEnabled:  cfg.Payouts.Enabled,
+	}
+	s := api.NewApiServer(&cfg.Api, backend, publicConfig)
+	s.SetPublicWorkerSecret(publicWorkerSecret)
 	s.Start()
 }
 
@@ -117,6 +194,15 @@ func main() {
 		log.Printf("Can't establish connection to backend: %v", err)
 	} else {
 		log.Printf("Backend check reply: %v", pong)
+	}
+
+	if cfg.Api.Enabled {
+		key, err := loadPublicWorkerSecret()
+		if err != nil {
+			log.Printf("Public worker telemetry unavailable: %v", err)
+		} else {
+			publicWorkerSecret = key
+		}
 	}
 
 	// Shut down cleanly on SIGINT/SIGTERM.
