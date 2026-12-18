@@ -145,12 +145,13 @@ func BenchmarkThermalCacheUncachedRead(b *testing.B) {
 			b.Fatal("sensor discovery failed")
 		}
 
-		_, cpuOK, cpuIncomplete := readThermalMaximum(paths.cpu)
-		_, gpuOK, gpuIncomplete := readThermalMaximum(paths.gpu)
-		_, batteryOK, batteryIncomplete := readThermalMaximum(paths.battery)
+		_, cpuOK, cpuIncomplete, cpuChanged := readThermalMaximum(paths.cpu)
+		_, gpuOK, gpuIncomplete, gpuChanged := readThermalMaximum(paths.gpu)
+		_, batteryOK, batteryIncomplete, batteryChanged := readThermalMaximum(paths.battery)
 
 		if !cpuOK || !gpuOK || !batteryOK ||
-			cpuIncomplete || gpuIncomplete || batteryIncomplete {
+			cpuIncomplete || gpuIncomplete || batteryIncomplete ||
+			cpuChanged || gpuChanged || batteryChanged {
 			b.Fatal("uncached sensor read failed")
 		}
 	}
@@ -305,5 +306,36 @@ func TestThermalCacheNegativeTemperatures(t *testing.T) {
 	if !ok || cpu != -3 || gpu != -12 || battery != -7 {
 		t.Fatalf("negative temperature maxima incorrect: cpu=%v gpu=%v battery=%v ok=%v",
 			cpu, gpu, battery, ok)
+	}
+}
+
+func TestThermalCacheRediscoversChangedSensorType(t *testing.T) {
+	root := thermalTestRoot(t)
+	var cache thermalSensorCache
+
+	cpu, gpu, battery, ok := cache.read(root)
+	if !ok || cpu != 61 || gpu != 52 || battery != 39 {
+		t.Fatalf("initial read = %v, %v, %v, %v", cpu, gpu, battery, ok)
+	}
+
+	// A previously cached CPU zone becomes a GPU zone.
+	typePath := filepath.Join(root, "thermal_zone0", "type")
+	if err := os.WriteFile(typePath, []byte("gpuss-0-usr"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tempPath := filepath.Join(root, "thermal_zone0", "temp")
+	if err := os.WriteFile(tempPath, []byte("90000"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cpu, gpu, battery, ok = cache.read(root)
+	if !ok || cpu != 61 || gpu != 90 || battery != 39 {
+		t.Fatalf("read after sensor type change = %v, %v, %v, %v",
+			cpu, gpu, battery, ok)
+	}
+
+	if !cache.initialized {
+		t.Fatal("cache should be initialized with rediscovered sensor categories")
 	}
 }
