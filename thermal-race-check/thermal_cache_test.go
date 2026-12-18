@@ -183,3 +183,101 @@ func thermalBenchmarkSetup(b *testing.B, root string) {
 		}
 	}
 }
+
+func TestThermalCacheMissingCategories(t *testing.T) {
+	tests := []struct {
+		name  string
+		zones []string
+	}{
+		{"missing CPU", []string{"thermal_zone0", "thermal_zone1"}},
+		{"missing GPU", []string{"thermal_zone2"}},
+		{"missing battery", []string{"thermal_zone3"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := thermalTestRoot(t)
+
+			for _, zone := range tc.zones {
+				if err := os.RemoveAll(filepath.Join(root, zone)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var cache thermalSensorCache
+			if _, _, _, ok := cache.read(root); ok {
+				t.Fatal("read succeeded without a required sensor category")
+			}
+			if cache.initialized {
+				t.Fatal("cache initialized despite missing sensor category")
+			}
+		})
+	}
+}
+
+func TestThermalCacheSkipsInvalidIndividualSensors(t *testing.T) {
+	root := thermalTestRoot(t)
+
+	thermalTestZone(t, root, "thermal_zone4", "cpu-extra-usr", "not-a-number")
+	thermalTestZone(t, root, "thermal_zone5", "gpuss-extra-usr", "999999")
+	thermalTestZone(t, root, "thermal_zone6", "battery", "invalid")
+
+	var cache thermalSensorCache
+	cpu, gpu, battery, ok := cache.read(root)
+
+	if !ok || cpu != 61 || gpu != 52 || battery != 39 {
+		t.Fatalf("valid sensors should survive individual failures: %v %v %v ok=%v",
+			cpu, gpu, battery, ok)
+	}
+	if cache.initialized {
+		t.Fatal("cache should be invalidated after incomplete sensor reads")
+	}
+}
+
+func TestThermalCachePersistentInvalidSensor(t *testing.T) {
+	root := thermalTestRoot(t)
+	thermalTestZone(t, root, "thermal_zone4", "cpu-extra-usr", "bad")
+
+	var cache thermalSensorCache
+
+	for i := 0; i < 3; i++ {
+		cpu, gpu, battery, ok := cache.read(root)
+		if !ok || cpu != 61 || gpu != 52 || battery != 39 {
+			t.Fatalf("read %d failed with one persistent bad sensor: %v %v %v ok=%v",
+				i, cpu, gpu, battery, ok)
+		}
+		if cache.initialized {
+			t.Fatalf("read %d should invalidate paths after incomplete sensor reads", i)
+		}
+	}
+}
+
+func TestThermalCacheEntireCategoryInvalidAndRecovery(t *testing.T) {
+	root := thermalTestRoot(t)
+	var cache thermalSensorCache
+
+	if _, _, _, ok := cache.read(root); !ok {
+		t.Fatal("initial discovery failed")
+	}
+
+	gpuPath := filepath.Join(root, "thermal_zone2", "temp")
+	if err := os.WriteFile(gpuPath, []byte("999999"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, ok := cache.read(root); ok {
+		t.Fatal("read succeeded without a valid GPU temperature")
+	}
+	if cache.initialized {
+		t.Fatal("cache should be invalidated when an entire category becomes invalid")
+	}
+
+	if err := os.WriteFile(gpuPath, []byte("53000"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, gpu, _, ok := cache.read(root)
+	if !ok || gpu != 53 {
+		t.Fatalf("GPU category recovery failed: gpu=%v ok=%v", gpu, ok)
+	}
+}
