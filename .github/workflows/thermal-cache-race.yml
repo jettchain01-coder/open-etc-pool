@@ -1,0 +1,27 @@
+name: Thermal Cache Race Check
+
+on:
+  push:
+    branches:
+      - thermal-cache-race-check-20261218
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race-test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Run race detector
+        working-directory: thermal-race-check
+        run: go test -race -count=1 -v ./...
