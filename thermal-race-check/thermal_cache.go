@@ -88,10 +88,10 @@ func readThermalMaximum(paths []string) (float64, bool, bool) {
 			incomplete = true
 			continue
 		}
-		found = true
-		if value > maximum {
+		if !found || value > maximum {
 			maximum = value
 		}
+		found = true
 	}
 
 	return maximum, found, incomplete

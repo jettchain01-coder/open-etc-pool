@@ -281,3 +281,29 @@ func TestThermalCacheEntireCategoryInvalidAndRecovery(t *testing.T) {
 		t.Fatalf("GPU category recovery failed: gpu=%v ok=%v", gpu, ok)
 	}
 }
+
+func TestThermalCacheNegativeTemperatures(t *testing.T) {
+	root := thermalTestRoot(t)
+
+	values := map[string]string{
+		"thermal_zone0": "-5000",
+		"thermal_zone1": "-3000",
+		"thermal_zone2": "-12000",
+		"thermal_zone3": "-7000",
+	}
+
+	for zone, value := range values {
+		path := filepath.Join(root, zone, "temp")
+		if err := os.WriteFile(path, []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var cache thermalSensorCache
+	cpu, gpu, battery, ok := cache.read(root)
+
+	if !ok || cpu != -3 || gpu != -12 || battery != -7 {
+		t.Fatalf("negative temperature maxima incorrect: cpu=%v gpu=%v battery=%v ok=%v",
+			cpu, gpu, battery, ok)
+	}
+}
