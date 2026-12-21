@@ -1,0 +1,34 @@
+name: MIDNIGHT POWER ARM64 Race Validation
+
+on:
+  push:
+    branches:
+      - validation/midnight-power-v06-arm64-race
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race-test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout isolated validation branch
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify architecture
+        run: |
+          uname -a
+          go version
+          go env GOOS GOARCH CGO_ENABLED
+
+      - name: Run MIDNIGHT POWER race tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./cmd/midnight-power
