@@ -289,6 +289,13 @@ func (r *RedisClient) HasBlockProofOrHash(params []string, blockHash string, hei
 		return false, fmt.Errorf("block proof must contain nonce, pow hash, and mix digest")
 	}
 	proof := strings.Join(params, ":")
+	indexed, err := r.client.SIsMember(ctx, r.formatKey("blocks", "proofs"), proof).Result()
+	if err != nil {
+		return false, err
+	}
+	if indexed {
+		return true, nil
+	}
 	if _, err := r.client.ZScore(ctx, r.formatKey("pow"), proof).Result(); err == nil {
 		return true, nil
 	} else if err != redis.Nil {
@@ -354,6 +361,10 @@ func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, 
 		return false, fmt.Errorf("invalid network difficulty")
 	}
 	powKey := r.formatKey("pow")
+	proofIndexKey := r.formatKey("blocks", "proofs")
+	candidatesKey := r.formatKey("blocks", "candidates")
+	immatureKey := r.formatKey("blocks", "immature")
+	maturedKey := r.formatKey("blocks", "matured")
 	roundKey := r.formatKey("shares", "roundCurrent")
 	proof := strings.Join(params, ":")
 
@@ -362,13 +373,76 @@ func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, 
 		exist := false
 
 		err := r.client.Watch(ctx, func(tx *redis.Tx) error {
-			_, err := tx.ZScore(ctx, powKey, proof).Result()
-			if err == nil {
+			duplicate, err := tx.SIsMember(ctx, proofIndexKey, proof).Result()
+			if err != nil {
+				return err
+			}
+			if !duplicate {
+				_, err = tx.ZScore(ctx, powKey, proof).Result()
+				if err == nil {
+					duplicate = true
+				} else if err != redis.Nil {
+					return err
+				}
+			}
+			if !duplicate {
+				candidates, err := tx.ZRange(ctx, candidatesKey, 0, -1).Result()
+				if err != nil {
+					return err
+				}
+				prefix := proof + ":"
+				for _, candidate := range candidates {
+					if strings.HasPrefix(candidate, prefix) {
+						duplicate = true
+						break
+					}
+				}
+			}
+			if !duplicate {
+				for _, key := range []string{immatureKey, maturedKey} {
+					rows, err := tx.ZRangeWithScores(ctx, key, 0, -1).Result()
+					if err != nil {
+						return err
+					}
+					for _, row := range rows {
+						member, ok := row.Member.(string)
+						if !ok {
+							continue
+						}
+						fields := strings.Split(member, ":")
+						if len(fields) < 4 {
+							continue
+						}
+						if len(fields) >= 10 && fields[8] != "" && fields[9] != "" {
+							if strings.EqualFold(fields[2], params[0]) &&
+								strings.EqualFold(fields[8], params[1]) &&
+								strings.EqualFold(fields[9], params[2]) {
+								duplicate = true
+								break
+							}
+							continue
+						}
+						if strings.EqualFold(fields[2], params[0]) {
+							storedHeight := uint64(row.Score)
+							low := uint64(0)
+							if height > 16 {
+								low = height - 16
+							}
+							if storedHeight >= low &&
+								(storedHeight <= height || storedHeight-height <= 16) {
+								duplicate = true
+								break
+							}
+						}
+					}
+					if duplicate {
+						break
+					}
+				}
+			}
+			if duplicate {
 				exist = true
 				return nil
-			}
-			if err != redis.Nil {
-				return err
 			}
 
 			roundCurrent, err := tx.HGetAll(ctx, roundKey).Result()
@@ -411,11 +485,12 @@ func (r *RedisClient) WriteBlock(login, id string, params []string, diff int64, 
 				pipe.ZIncrBy(ctx, r.formatKey("finders"), 1, login)
 				pipe.HIncrBy(ctx, r.formatKey("miners", login), "blocksFound", 1)
 				pipe.Rename(ctx, roundKey, r.formatRound(int64(height), params[0]))
+				pipe.SAdd(ctx, proofIndexKey, proof)
 				pipe.ZAdd(ctx, r.formatKey("blocks", "candidates"), redis.Z{Score: float64(height), Member: candidate})
 				return nil
 			})
 			return err
-		}, powKey, roundKey)
+		}, powKey, roundKey, proofIndexKey, candidatesKey, immatureKey, maturedKey)
 
 		if err == redis.TxFailedErr {
 			time.Sleep(5 * time.Millisecond)
@@ -1178,13 +1253,13 @@ func (r *RedisClient) CollectWorkersStats(sWindow, lWindow time.Duration, login 
 		if timeOnline >= smallWindow {
 			boundary = smallWindow
 		}
-		worker.HR = worker.HR / boundary
+		worker.HR = util.DifficultyToHashrate(worker.HR, boundary)
 
 		boundary = timeOnline
 		if timeOnline >= largeWindow {
 			boundary = largeWindow
 		}
-		worker.TotalHR = worker.TotalHR / boundary
+		worker.TotalHR = util.DifficultyToHashrate(worker.TotalHR, boundary)
 
 		if worker.LastBeat < (now - smallWindow/2) {
 			worker.Offline = true
@@ -1420,7 +1495,7 @@ func convertMinersStats(window int64, raw *redis.ZSliceCmd) (int64, map[string]M
 		if timeOnline >= window {
 			boundary = window
 		}
-		miner.HR = miner.HR / boundary
+		miner.HR = util.DifficultyToHashrate(miner.HR, boundary)
 
 		if miner.LastBeat < (now - window/2) {
 			miner.Offline = true

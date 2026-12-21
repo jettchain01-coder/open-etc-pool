@@ -374,14 +374,29 @@ func (r *RPCClient) Check() bool {
 		r.markSick()
 		return false
 	}
+
 	pending, err := r.GetPendingBlock()
 	if err != nil || pending == nil || pending.Number == "" || pending.Difficulty == "" {
 		r.markSick()
 		return false
 	}
+
+	height, err := strconv.ParseUint(strings.TrimPrefix(pending.Number, "0x"), 16, 64)
+	if err != nil || height == 0 {
+		r.markSick()
+		return false
+	}
+
+	difficulty, ok := new(big.Int).SetString(strings.TrimPrefix(pending.Difficulty, "0x"), 16)
+	if !ok || difficulty.Sign() <= 0 {
+		r.markSick()
+		return false
+	}
+
 	r.markAlive()
 	return !r.Sick()
 }
+
 func (r *RPCClient) Sick() bool {
 	r.RLock()
 	defer r.RUnlock()

@@ -59,17 +59,76 @@
 
   const workerEntries = $derived(Object.entries(data?.workers ?? {}));
   const apiBase = $derived($config.apiUrl.endsWith('/') ? $config.apiUrl : $config.apiUrl + '/');
+
+  function displayLogin(value: string) {
+    const address = value.trim();
+    return address.length > 18
+      ? address.slice(0, 8) + '…' + address.slice(-6)
+      : address;
+  }
+
+  const miningState = $derived(
+    workerEntries.some(([, worker]) => !worker.offline)
+      ? 'ACTIVELY MINING'
+      : workerEntries.length > 0
+        ? 'NO RECENT ACTIVITY'
+        : 'WAITING FOR WORKER DATA'
+  );
 </script>
 
 {#if notFound}
-  <div class="callout callout-danger">
-    <h1>No Account Data Available</h1>
-    <p>If you are looking for your account stats, you need to submit at least a single share.</p>
-    <p><a href="#/">Back to the pool home</a></p>
-  </div>
+  <section class="midnight-first-share" aria-live="polite">
+    <p class="first-share-eyebrow">MIDNIGHT 2030 / ACCOUNT ACTIVATION</p>
+    <span class="first-share-indicator"></span>
+    <h1>WAITING FOR FIRST SHARE</h1>
+    <p class="first-share-wallet" title={login}>{displayLogin(login)}</p>
+    <p>
+      This wallet does not have a mining account record yet.
+      Connect your miner using this ETC address and submit a share.
+      MIDNIGHT will check automatically and display your account
+      telemetry when it becomes available.
+    </p>
+    <p class="first-share-refresh">ACCOUNT CHECK · EVERY 5 SECONDS</p>
+    <nav class="first-share-actions" aria-label="Account activation actions">
+      <a href="#/help">MINER CONNECTION GUIDE</a>
+      <a href="#/">RETURN TO MIDNIGHT</a>
+    </nav>
+  </section>
 {:else if data}
-  <section class="hero">
-    <div class="account-address hash">{login}</div>
+  <section class="hero midnight-account">
+    <div class="midnight-account-topline">
+      <div class="midnight-account-telemetry">
+        <span class="midnight-account-live-dot"></span>
+        <span>ACCOUNT TELEMETRY</span>
+        <span class="midnight-account-refresh">API REFRESH · 5 SEC</span>
+      </div>
+      <nav class="midnight-account-actions" aria-label="Account shortcuts">
+        <a href="#/blocks">BLOCK EXPLORER</a>
+        <a href="#/payments">POOL PAYMENTS</a>
+        <a href="#/ai">ASK JETT ↗</a>
+      </nav>
+    </div>
+    <div class="account-address hash" title={login}>{displayLogin(login)}</div>
+      <section
+        class="midnight-account-status"
+        class:active={miningState === 'ACTIVELY MINING'}
+        class:idle={miningState === 'NO RECENT ACTIVITY'}
+        aria-live="polite"
+      >
+        <span class="account-status-indicator"></span>
+        <div>
+          <strong>{miningState}</strong>
+          <small>
+            {#if miningState === 'ACTIVELY MINING'}
+              Recent pool-recorded share activity detected.
+            {:else if miningState === 'NO RECENT ACTIVITY'}
+              Workers are recorded, but none currently show recent share activity.
+            {:else}
+              No worker telemetry is available for this account yet.
+            {/if}
+          </small>
+        </div>
+      </section>
     <div class="grid-3">
       <div class="stats">
         <div class="stat"><Icon name="cloud" /><span class="stat-label">Immature Balance</span><span class="stat-value">{formatBalance(s.immature)}</span></div>
@@ -143,15 +202,21 @@
             <th>ID</th>
             <th>Hashrate (rough, short average)</th>
             <th>Hashrate (accurate, long average)</th>
+            <th>Worker Status</th>
             <th>Last Share</th>
           </tr>
         </thead>
         <tbody>
           {#each workerEntries as [id, w] (id)}
             <tr class={w.offline ? 'warning' : 'success'}>
-              <td>{id}</td>
+              <td>
+                <a class="hash" href={'#/account/' + encodeURIComponent(login) + '/worker/' + encodeURIComponent(id)}>{id}</a>
+              </td>
               <td>{formatHashrate(w.hr)}</td>
               <td>{formatHashrate(w.hr2)}</td>
+              <td><span class="midnight-worker-state" class:offline={w.offline} class:online={!w.offline}>
+                <i></i>{w.offline ? 'OFFLINE' : 'ONLINE'}
+              </span></td>
               <td>{formatRelative(secondsToMs(w.lastBeat))}</td>
             </tr>
           {/each}

@@ -20,7 +20,7 @@
   }
 </script>
 
-<section class="hero">
+<section class="hero midnight-blocks">
   <p>Pool always pays full block rewards, including transaction fees and uncle rewards.</p>
   <p>Block maturity requires <span class="label label-success">up to 520</span> blocks. Usually it's fewer.</p>
 </section>

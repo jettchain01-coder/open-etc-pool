@@ -73,3 +73,19 @@ func TestAccountIndexServesFreshCacheWithoutBackend(t *testing.T) {
 		t.Fatalf("response did not contain the cached stats: %s", rec.Body.String())
 	}
 }
+
+// Worker telemetry must fail closed when its identity secret is unavailable.
+func TestWorkersIndexWithoutSecretReturns503(t *testing.T) {
+	s := newTestServer("127.0.0.1:1")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/workers", nil)
+
+	s.WorkersIndex(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "temporarily unavailable") {
+		t.Fatalf("unexpected response body: %s", rec.Body.String())
+	}
+}

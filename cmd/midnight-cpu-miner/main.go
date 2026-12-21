@@ -214,6 +214,8 @@ func randomNonce() uint64 {
 
 func mine(ctx context.Context, verifier *etchash.Etchash, job Job,
 	extra string, client *Client, identity string) {
+	ctx, thermalCancel := startCPUThermalGuard(ctx)
+	defer thermalCancel()
 
 	if len(extra) != 6 {
 		log.Printf("Expected 3-byte extranonce, received %q", extra)
@@ -262,11 +264,20 @@ func mine(ctx context.Context, verifier *etchash.Etchash, job Job,
 					log.Printf("SHARE REJECTED by MIDNIGHT POOL: nonce=%s job=%s", minerNonce, job.id)
 				}
 			}
-			return
 		}
 
 		suffix = (suffix + 1) & ((uint64(1) << 40) - 1)
 		hashes++
+		if hashes%1000 == 0 {
+			pause := time.Duration(cpuMinerThermalPause.Load())
+			if pause > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(pause):
+				}
+			}
+		}
 
 		if hashes%1000 == 0 {
 			elapsed := time.Since(start).Seconds()
@@ -392,7 +403,11 @@ func main() {
 				id: values[0], seed: values[1], header: header,
 				height: height, diff: big.NewInt(d),
 			}
-			go mine(ctx, verifier, job, extra, client, identity)
+			go mineWithWorkers(ctx, verifier, job, extra, client, identity)
 		}
 	}
+	if activeCancel != nil {
+		activeCancel()
+	}
+
 }

@@ -12,7 +12,7 @@
   const d = $derived($poller.data);
 </script>
 
-<section class="hero">
+<section class="hero midnight-payments">
   <p>The pool pays transaction fees from its own pocket.</p>
   <p>Total payments sent: <span class="label label-info">{formatNumber(d?.paymentsTotal, '0')}</span></p>
 </section>

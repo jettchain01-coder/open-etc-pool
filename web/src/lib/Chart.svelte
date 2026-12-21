@@ -78,46 +78,79 @@
 
 <style>
   .chart {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px 16px;
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse at 50% 0%, rgba(86, 157, 207, .09), transparent 68%),
+      linear-gradient(150deg, rgba(13, 31, 50, .96), rgba(6, 18, 32, .98));
+    border: 1px solid rgba(133, 174, 207, .16);
+    border-radius: 12px;
+    padding: 17px 18px 15px;
     margin: 18px 0;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
   }
   .chart-head {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 8px;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
   }
   .chart-label {
-    font-weight: 600;
-    color: var(--charcoal);
+    color: #dce9f4;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: .105em;
+    text-transform: uppercase;
   }
   .chart-peak {
+    color: #a9cbe3;
     font-size: 12px;
-    color: var(--muted);
+    font-weight: 700;
+    letter-spacing: .015em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .chart-svg {
     display: block;
     width: 100%;
-    height: 150px;
+    height: 156px;
+    overflow: visible;
   }
   .chart-line {
     fill: none;
-    stroke: var(--etc-green);
-    stroke-width: 2;
+    stroke: #91cbed;
+    stroke-width: 2.4;
+    stroke-linecap: round;
     stroke-linejoin: round;
     vector-effect: non-scaling-stroke;
+    filter: drop-shadow(0 0 4px rgba(105, 190, 235, .24));
+    animation: midnight-chart-reveal .9s ease-out both;
   }
   .chart-fill {
-    fill: var(--etc-green);
-    opacity: 0.12;
+    fill: #68b8e7;
+    opacity: .13;
     stroke: none;
+    animation: midnight-chart-fill .9s ease-out both;
   }
   .chart-empty {
-    color: var(--muted);
+    color: #91a7ba;
     font-size: 13px;
+    line-height: 1.7;
     margin: 8px 0 0;
+  }
+  @keyframes midnight-chart-reveal {
+    from { opacity: .35; }
+    to { opacity: 1; }
+  }
+  @keyframes midnight-chart-fill {
+    from { opacity: 0; }
+    to { opacity: .13; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chart-line,
+    .chart-fill {
+      animation: none;
+    }
   }
 </style>

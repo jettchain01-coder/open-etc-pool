@@ -274,6 +274,7 @@ func (s *ProxyServer) sendStandardStratumJob(cs *Session, template *BlockTemplat
 		difficulty = controller.Difficulty()
 	}
 	difficulty = effectiveShareDifficulty(login, worker, difficulty)
+	fmt.Printf("MIDNIGHT_DIFFICULTY_TRACE login=%q worker=%q effective=%d\\n", login, worker, difficulty)
 
 	jobID := fmt.Sprintf("%x", standardStratumJobSequence.Add(1))
 	cs.Lock()
@@ -288,10 +289,11 @@ func (s *ProxyServer) sendStandardStratumJob(cs *Session, template *BlockTemplat
 		difficulty: difficulty,
 	}
 	for len(cs.jobs) > 64 {
-		for old := range cs.jobs {
-			delete(cs.jobs, old)
-			break
+		jobIDs := make([]string, 0, len(cs.jobs))
+		for id := range cs.jobs {
+			jobIDs = append(jobIDs, id)
 		}
+		delete(cs.jobs, oldestHexJobID(jobIDs))
 	}
 	cs.Unlock()
 	if err := cs.sendStandardNotification("mining.set_difficulty", []interface{}{float64(difficulty)}); err != nil {

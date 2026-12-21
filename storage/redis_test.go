@@ -64,6 +64,53 @@ func TestWriteBlockRecordsCandidateAtomically(t *testing.T) {
 	}
 }
 
+func TestBlockProofIndexSurvivesPowPruning(t *testing.T) {
+	reset()
+
+	params := []string{"0xnonce-index", "0xpow-index", "0xmix-index"}
+	networkDifficulty := big.NewInt(1000000)
+
+	exist, err := r.WriteBlock("0xcc", "rig", params, 10, networkDifficulty, 42, time.Hour)
+	if err != nil || exist {
+		t.Fatalf("initial WriteBlock: exist=%v err=%v", exist, err)
+	}
+
+	proof := strings.Join(params, ":")
+	proofIndexKey := r.formatKey("blocks", "proofs")
+	powKey := r.formatKey("pow")
+
+	if indexed, err := r.client.SIsMember(ctx, proofIndexKey, proof).Result(); err != nil || !indexed {
+		t.Fatalf("proof missing from permanent index: indexed=%v err=%v", indexed, err)
+	}
+
+	if err := r.client.ZRem(ctx, powKey, proof).Err(); err != nil {
+		t.Fatalf("remove temporary PoW entry: %v", err)
+	}
+
+	duplicate, err := r.HasBlockProofOrHash(params, "", 42)
+	if err != nil || !duplicate {
+		t.Fatalf("proof not detected after PoW pruning: duplicate=%v err=%v", duplicate, err)
+	}
+
+	exist, err = r.WriteBlock("0xcc", "rig", params, 10, networkDifficulty, 42, time.Hour)
+	if err != nil || !exist {
+		t.Fatalf("replayed WriteBlock: exist=%v err=%v; want duplicate", exist, err)
+	}
+
+	candidates, err := r.GetCandidates(100)
+	if err != nil {
+		t.Fatalf("GetCandidates: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("candidate count after replay = %d, want 1", len(candidates))
+	}
+
+	blocksFound, err := r.client.HGet(ctx, r.formatKey("miners", "0xcc"), "blocksFound").Int64()
+	if err != nil || blocksFound != 1 {
+		t.Fatalf("blocksFound after replay = %d, err=%v; want 1", blocksFound, err)
+	}
+}
+
 var r *RedisClient
 
 const prefix = "test"

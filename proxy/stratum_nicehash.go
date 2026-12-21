@@ -384,10 +384,11 @@ func (s *ProxyServer) sendNiceHashJob(cs *niceHashSession, template *BlockTempla
 		template: template,
 	}
 	for len(cs.jobs) > 64 {
-		for old := range cs.jobs {
-			delete(cs.jobs, old)
-			break
+		jobIDs := make([]string, 0, len(cs.jobs))
+		for id := range cs.jobs {
+			jobIDs = append(jobIDs, id)
 		}
+		delete(cs.jobs, oldestHexJobID(jobIDs))
 	}
 	cs.mu.Unlock()
 

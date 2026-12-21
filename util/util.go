@@ -33,6 +33,14 @@ func MakeTimestamp() int64 {
 	return time.Now().UnixNano() / int64(time.Millisecond)
 }
 
+func DifficultyToHashrate(difficulty, seconds int64) int64 {
+	if difficulty <= 0 || seconds <= 0 {
+		return 0
+	}
+
+	return difficulty / seconds
+}
+
 func GetTargetHex(diff int64) string {
 	difficulty := big.NewInt(diff)
 	diff1 := new(big.Int).Div(pow256, difficulty)

@@ -6,6 +6,7 @@ import type {
   BlocksResponse,
   PaymentsResponse,
   AccountResponse,
+  WorkersResponse,
 } from './types';
 
 export class NotFoundError extends Error {
@@ -30,6 +31,7 @@ async function getJSON<T>(path: string): Promise<T> {
 
 export const getStats = () => getJSON<StatsResponse>('api/stats');
 export const getMiners = () => getJSON<MinersResponse>('api/miners');
+export const getWorkers = () => getJSON<WorkersResponse>('api/workers');
 export const getBlocks = () => getJSON<BlocksResponse>('api/blocks');
 export const getPayments = () => getJSON<PaymentsResponse>('api/payments');
 export const getAccount = (login: string) => getJSON<AccountResponse>('api/accounts/' + login);
