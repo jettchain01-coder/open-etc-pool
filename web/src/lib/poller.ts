@@ -4,6 +4,7 @@ export interface PollState<T> {
   data: T | null;
   error: string | null;
   loading: boolean;
+  updatedAt: number | null;
 }
 
 export interface Poller<T> extends Readable<PollState<T>> {
@@ -16,14 +17,14 @@ export interface Poller<T> extends Readable<PollState<T>> {
 // cadence). The last good data is kept across transient errors so the UI does
 // not flicker to an empty state on a single failed poll.
 export function createPoller<T>(fetcher: () => Promise<T>, intervalMs = 5000): Poller<T> {
-  const store = writable<PollState<T>>({ data: null, error: null, loading: true });
+  const store = writable<PollState<T>>({ data: null, error: null, loading: true, updatedAt: null });
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopped = true;
 
   async function tick(): Promise<void> {
     try {
       const data = await fetcher();
-      if (!stopped) store.set({ data, error: null, loading: false });
+      if (!stopped) store.set({ data, error: null, loading: false, updatedAt: Date.now() });
     } catch (e) {
       if (!stopped) store.update((s) => ({ ...s, error: String(e), loading: false }));
     }

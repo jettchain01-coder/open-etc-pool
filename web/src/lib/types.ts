@@ -78,6 +78,25 @@ export interface MinersResponse {
   minersTotal?: number;
 }
 
+export interface PublicWorker {
+  id: string;
+  label: string;
+  hr: number;
+  hr2: number;
+  lastBeat: number;
+  offline: boolean;
+}
+
+export interface WorkersResponse {
+  now: number;
+  workers: PublicWorker[];
+  workersTotal: number;
+  workersOnline: number;
+  workersOffline: number;
+  hashrate: number;
+  currentHashrate: number;
+}
+
 export interface BlocksResponse {
   matured?: Block[];
   maturedTotal?: number;

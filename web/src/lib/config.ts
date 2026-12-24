@@ -1,67 +1,114 @@
 import { writable } from 'svelte/store';
 
-// Runtime configuration, fetched from /config.json at startup so operators can
-// change endpoints without rebuilding the SPA. Falls back to these defaults.
+// Runtime configuration comes from the running pool API.
+// Defaults keep the website usable when the API is temporarily unavailable.
 export interface AppConfig {
   apiUrl: string;
   stratumHost: string;
   stratumPort: number;
   httpHost: string;
   httpPort: number;
-  network: string; // 'classic' | 'mordor'
-  poolFee: string;
+  network: string;
+  poolFee: number;
   payoutThreshold: string;
-  blockTime: number; // seconds between blocks, for network hashrate
-  explorerUrl: string; // block/tx explorer base, no trailing slash
+  blockTime: number;
+  explorerUrl: string;
+  unlockerEnabled: boolean;
+  payoutsEnabled: boolean;
 }
 
 export const defaults: AppConfig = {
   apiUrl: '/',
-  stratumHost: 'localhost',
-  stratumPort: 8008,
+  stratumHost: '193.26.115.30',
+  stratumPort: 22212,
   httpHost: 'http://localhost',
   httpPort: 8888,
   network: 'classic',
-  poolFee: '1%',
-  payoutThreshold: '0.5 ETC',
+  poolFee: 0.01,
+  payoutThreshold: 'NOT CONFIGURED',
   blockTime: 13.2,
   explorerUrl: 'https://expedition.dev',
+  unlockerEnabled: false,
+  payoutsEnabled: false,
 };
 
 export const config = writable<AppConfig>(defaults);
 
-// sanitizeUrl only accepts http(s) or same-origin-relative URLs. config.json is a
-// separate file (often on a looser-ACL host than the JS bundle), and its apiUrl /
-// explorerUrl flow into fetch targets and <a href>. Without this, a tampered
-// config could inject a `javascript:` URL that runs script in the pool's origin
-// when a block/tx link is clicked.
+// Only allow HTTP(S) or same-origin-relative URLs.
 export function sanitizeUrl(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || value === '') return fallback;
-  // A base is only needed to resolve relative values like "/"; the scheme check
-  // is what matters. Falls back to a dummy base when there is no window (tests).
-  const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+  const base = typeof window !== 'undefined'
+    ? window.location.origin
+    : 'http://localhost';
   try {
     const u = new URL(value, base);
     if (u.protocol === 'http:' || u.protocol === 'https:') return value;
   } catch {
-    // not a parseable URL
+    // Invalid URL: retain the safe default.
   }
   return fallback;
 }
 
 export async function loadConfig(): Promise<void> {
+  const endpoint = `${defaults.apiUrl}api/config`;
+
   try {
-    const res = await fetch(import.meta.env.BASE_URL + 'config.json', { cache: 'no-cache' });
-    if (res.ok) {
-      const loaded = (await res.json()) as Partial<AppConfig>;
-      config.set({
-        ...defaults,
-        ...loaded,
-        apiUrl: sanitizeUrl(loaded.apiUrl, defaults.apiUrl),
-        explorerUrl: sanitizeUrl(loaded.explorerUrl, defaults.explorerUrl),
-      });
-    }
+    const res = await fetch(endpoint, { cache: 'no-store' });
+    if (!res.ok) return;
+
+    const loaded = await res.json() as Omit<Partial<AppConfig>, 'payoutThreshold'> & {
+payoutThreshold?: unknown;
+};
+
+    const poolFee =
+      typeof loaded.poolFee === 'number' &&
+      Number.isFinite(loaded.poolFee) &&
+      loaded.poolFee >= 0 &&
+      loaded.poolFee <= 1
+        ? loaded.poolFee
+        : defaults.poolFee;
+
+
+  const payoutThreshold =
+    typeof loaded.payoutThreshold === 'number' &&
+    Number.isFinite(loaded.payoutThreshold) &&
+    loaded.payoutThreshold > 0
+      ? `${Number(loaded.payoutThreshold.toFixed(9))} ETC`
+      : defaults.payoutThreshold;
+    const stratumHost =
+      typeof loaded.stratumHost === "string" &&
+      loaded.stratumHost.trim() !== "" &&
+      !/[\s/:?#@]/.test(loaded.stratumHost.trim())
+        ? loaded.stratumHost.trim()
+        : defaults.stratumHost;
+    const stratumPort =
+      typeof loaded.stratumPort === "number" &&
+      Number.isInteger(loaded.stratumPort) &&
+      loaded.stratumPort >= 1 &&
+      loaded.stratumPort <= 65535
+        ? loaded.stratumPort
+        : defaults.stratumPort;
+
+    config.set({
+      ...defaults,
+      ...loaded,
+      apiUrl: sanitizeUrl(loaded.apiUrl, defaults.apiUrl),
+      explorerUrl: sanitizeUrl(loaded.explorerUrl, defaults.explorerUrl),
+      stratumHost,
+      stratumPort,
+      poolFee,
+      payoutThreshold,
+      network: typeof loaded.network === 'string'
+        ? loaded.network
+        : defaults.network,
+      unlockerEnabled: typeof loaded.unlockerEnabled === 'boolean'
+        ? loaded.unlockerEnabled
+        : defaults.unlockerEnabled,
+      payoutsEnabled: typeof loaded.payoutsEnabled === 'boolean'
+        ? loaded.payoutsEnabled
+        : defaults.payoutsEnabled,
+    });
   } catch {
-    // keep defaults if config.json is missing or unparseable
+    // Keep safe defaults if the API is unavailable or returns invalid JSON.
   }
 }
