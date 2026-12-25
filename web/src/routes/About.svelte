@@ -50,10 +50,16 @@
   </div>
 
   <div class="midnight-trust-terms">
-    <span>TERMS OF SERVICE</span>
-    <h2>Mining involves risk.</h2>
-    <p>This pool is provided as-is, without warranty of any kind. You mine at your own risk.
-    Network conditions, block rewards, mining difficulty and transaction processing
-    are outside the pool's control.</p>
+    <span>MIDNIGHT / OUR OPERATING COMMITMENT</span>
+    <h2>Independent by design. Accountable by operation.</h2>
+    <p>MIDNIGHT is independently engineered and operated. We stand behind the work
+    within our control: maintaining the pool software, protecting operational
+    integrity, presenting pool statistics transparently, and keeping reward records
+    accountable to verifiable pool and network data.</p>
+    <p>When an operational issue is identified, our commitment is to investigate it,
+    work toward a correction, and communicate material changes clearly. We do not
+    promise uninterrupted connectivity, block discovery, mining income, or a
+    particular transaction outcome. Ethereum Classic consensus, network conditions,
+    mining difficulty, and third-party infrastructure remain outside our control.</p>
   </div>
 </section>

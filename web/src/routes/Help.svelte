@@ -396,8 +396,10 @@ pool1 = ${endpoint}`;
   <div class="callout callout-info">
     <p>
       CPU mining is not recommended. Mining software must support the pool's
-      Stratum protocol. By mining on this pool you agree to its Terms of Service;
-      the pool is provided as-is, without warranty.
+      Stratum protocol. By connecting to MIDNIGHT, miners agree to follow the
+      pool's published information. MIDNIGHT is independently operated and
+      committed to transparent pool statistics and accountable reward records.
+      Mining outcomes and network conditions are not guaranteed.
     </p>
   </div>
 </section>
