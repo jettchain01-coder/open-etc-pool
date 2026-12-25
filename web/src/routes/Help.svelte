@@ -387,6 +387,19 @@ pool1 = ${endpoint}`;
   </div>
 {/if}
 
+  <div class="callout callout-info">
+    <p><strong>PLATFORM COMPATIBILITY</strong></p>
+    <ul>
+      <li><strong>Windows and Linux GPU:</strong> Official lolMiner and nanominer releases are available. Use ETC Etchash and the MIDNIGHT eth-proxy protocol.</li>
+      <li><strong>Android ARM CPU:</strong> The MIDNIGHT CPU miner has connected and submitted accepted shares. A public prebuilt download is not published yet; do not use unverified binaries.</li>
+      <li><strong>macOS and other architectures:</strong> MIDNIGHT has not yet validated public miner builds for these platforms. Compatible Etchash software using eth-proxy may work, but connection and accepted shares must be verified.</li>
+    </ul>
+    Official downloads:
+    <a href="https://github.com/Lolliedieb/lolMiner-releases/releases" target="_blank" rel="noreferrer">lolMiner</a>
+    ·
+    <a href="https://github.com/nanopool/nanominer/releases" target="_blank" rel="noreferrer">nanominer</a>
+  </div>
+
   <div class="midnight-pool-destination">
     <span class="midnight-setup-step">POOL CONNECTION</span>
     <strong>{endpoint}</strong>
