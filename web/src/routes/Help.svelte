@@ -395,11 +395,15 @@ pool1 = ${endpoint}`;
 
   <div class="callout callout-info">
     <p>
-      CPU mining is not recommended. Mining software must support the pool's
-      Stratum protocol. By connecting to MIDNIGHT, miners agree to follow the
-      pool's published information. MIDNIGHT is independently operated and
-      committed to transparent pool statistics and accountable reward records.
-      Mining outcomes and network conditions are not guaranteed.
+      MIDNIGHT is built for broad, independent miner participation. GPU and CPU
+      miners can connect when their mining software supports ETC Etchash and this
+      pool's eth-proxy Stratum protocol. Verified GPU clients include lolMiner
+      and nanominer; our Android ARM CPU miner has also connected and submitted
+      accepted shares. Compatibility depends on the miner software, operating
+      system, hardware architecture and configuration. NiceHash's separate
+      Stratum protocol is not currently supported. MIDNIGHT is independently
+      operated and committed to transparent pool statistics and accountable
+      reward records. Mining outcomes and network conditions are not guaranteed.
     </p>
   </div>
 </section>
