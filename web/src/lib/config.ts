@@ -19,7 +19,7 @@ export interface AppConfig {
 
 export const defaults: AppConfig = {
   apiUrl: '/',
-  stratumHost: '193.26.115.30',
+  stratumHost: 'openport.pw',
   stratumPort: 22212,
   httpHost: 'http://localhost',
   httpPort: 8888,
