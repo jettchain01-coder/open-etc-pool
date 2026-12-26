@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,476 +32,804 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * MIDNIGHT Android command-centre foundation.
+ * All displayed pool/network figures come from the public read-only API.
+ * Wallet balances, individual worker identities and AI model answers are
+ * intentionally not fabricated; those integrations require their own sources.
+ */
 public final class MainActivity extends Activity {
     private static final int BLACK = Color.rgb(5, 7, 9);
-    private static final int GRAPHITE = Color.rgb(17, 21, 25);
-    private static final int SILVER = Color.rgb(232, 237, 241);
+    private static final int PANEL = Color.rgb(17, 21, 25);
+    private static final int PANEL_ALT = Color.rgb(23, 29, 34);
+    private static final int WHITE = Color.rgb(235, 240, 244);
     private static final int MUTED = Color.rgb(139, 151, 161);
     private static final int CYAN = Color.rgb(65, 211, 235);
     private static final int MINT = Color.rgb(111, 225, 184);
+    private static final int GOLD = Color.rgb(211, 184, 133);
+    private static final String API = "https://midnightetc.pages.dev/api/";
+    private static final String[] NAV_KEYS = {"HOME", "MINING", "NETWORK", "WALLET", "JETT"};
+    private static final long POLL_MS = 15000L;
 
-    // Public, read-only Pages API. No pool credentials or miner controls are used.
-    private static final String STATS_URL =
-            "https://midnightetc.pages.dev/api/stats";
-    private static final long POLL_INTERVAL_MS = 15000L;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private final AtomicBoolean statsBusy = new AtomicBoolean(false);
+    private final AtomicBoolean minersBusy = new AtomicBoolean(false);
+    private final AtomicBoolean blocksBusy = new AtomicBoolean(false);
 
     private ConnectivityManager connectivity;
-    private ConnectivityManager.NetworkCallback callback;
-    private final ExecutorService workers = Executors.newFixedThreadPool(2);
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final AtomicBoolean poolRequestRunning = new AtomicBoolean(false);
-    private TextView output;
-    private TextView poolStatus;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private LinearLayout appRoot;
+    private LinearLayout pageBody;
+    private LinearLayout navigationBar;
+    private TextView feedBadge;
     private TextView poolHashrate;
-    private TextView poolMiners;
-    private TextView poolMatured;
-    private TextView poolDetails;
-    private volatile boolean alive = true;
-    private boolean hasPoolSnapshot = false;
+    private TextView minersOnline;
+    private TextView maturedBlocks;
+    private TextView immatureBlocks;
+    private TextView candidates;
+    private TextView networkHeight;
+    private TextView networkDifficulty;
+    private TextView lastUpdated;
+    private TextView minerSummary;
+    private TextView blockSummary;
+    private TextView networkSummary;
+    private TextView jettSummary;
+    private TextView networkStatusText;
+    private String networkStatus = "Checking Android connectivity...";
 
-    private final Runnable poolPoll = new Runnable() {
-        @Override
-        public void run() {
+    private volatile boolean alive = true;
+    private boolean hasStats = false;
+    private boolean hasMiners = false;
+    private boolean hasBlocks = false;
+    private String activePage = "HOME";
+    private String feedMessage = "CONNECTING TO VERIFIED FEED";
+    private double currentHashrate = Double.NaN;
+    private int currentMiners = -1;
+    private int currentMatured = -1;
+    private int currentImmature = -1;
+    private int currentCandidates = -1;
+    private int onlineMiners = -1;
+    private int offlineMiners = -1;
+    private long currentHeight = 0L;
+    private String currentDifficulty = "Unavailable";
+    private long lastSnapshotTime = 0L;
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
             if (!alive) return;
-            refreshPoolStats();
-            mainHandler.postDelayed(this, POLL_INTERVAL_MS);
+            fetchStats();
+            fetchMiners();
+            fetchBlocks();
+            handler.postDelayed(this, POLL_MS);
         }
     };
 
-    @Override
-    public void onCreate(Bundle state) {
+    @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-
         getWindow().setStatusBarColor(BLACK);
         getWindow().setNavigationBarColor(BLACK);
         getWindow().getDecorView().setSystemUiVisibility(0);
+        connectivity = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        buildShell();
+        renderPage();
+        registerNetworkMonitor();
+        fetchStats();
+        fetchMiners();
+        fetchBlocks();
+        handler.postDelayed(poll, POLL_MS);
+    }
 
-        connectivity = (ConnectivityManager)
-                getSystemService(Context.CONNECTIVITY_SERVICE);
+    private void buildShell() {
+        appRoot = new LinearLayout(this);
+        appRoot.setOrientation(LinearLayout.VERTICAL);
+        appRoot.setBackgroundColor(BLACK);
 
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(24), dp(20), dp(28));
-        content.setBackgroundColor(BLACK);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(22), dp(17), dp(22), dp(14));
+        header.setBackgroundColor(BLACK);
 
-        TextView eyebrow = label("MIDNIGHT  /  DIGITAL INFRASTRUCTURE", CYAN, 11);
-        eyebrow.setLetterSpacing(0.12f);
-        content.addView(eyebrow);
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = text("MIDNIGHT", WHITE, 19);
+        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        brand.setLetterSpacing(0.13f);
+        brandRow.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        feedBadge = text("●  CONNECTING", CYAN, 9);
+        feedBadge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        feedBadge.setLetterSpacing(0.06f);
+        brandRow.addView(feedBadge);
+        header.addView(brandRow);
 
-        TextView heading = label("Intelligence", SILVER, 30);
-        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        heading.setPadding(0, dp(8), 0, 0);
-        content.addView(heading);
-
-        TextView subtitle = label(
-                "ETHEREUM CLASSIC  ·  MAINNET MINING OPERATIONS", MUTED, 11);
-        subtitle.setPadding(0, dp(5), 0, dp(22));
-        content.addView(subtitle);
-
-        LinearLayout status = card();
-        status.addView(label("POOL CONNECTION  /  READ-ONLY TELEMETRY", MUTED, 10));
-
-        poolStatus = label("CONNECTING TO VERIFIED FEED", CYAN, 16);
-        poolStatus.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        poolStatus.setPadding(0, dp(8), 0, dp(5));
-        status.addView(poolStatus);
-        status.addView(label(
-                "MIDNIGHT public pool API · HTTPS · refreshed every 15 seconds",
-                MUTED, 12));
-        content.addView(status);
-
-        TextView section = label("MINING INTELLIGENCE", SILVER, 12);
-        section.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        section.setPadding(0, dp(24), 0, dp(10));
-        content.addView(section);
-
-        LinearLayout metrics = new LinearLayout(this);
-        metrics.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams metricRow =
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-        metrics.addView(metricValue("—", "POOL HASHRATE", 1f));
-        metrics.addView(metricValue("—", "MINERS ONLINE", 1f));
-        metrics.addView(metricValue("—", "MATURED BLOCKS", 1f));
-        content.addView(metrics, metricRow);
-
-        poolHashrate = (TextView) ((LinearLayout) metrics.getChildAt(0)).getChildAt(0);
-        poolMiners = (TextView) ((LinearLayout) metrics.getChildAt(1)).getChildAt(0);
-        poolMatured = (TextView) ((LinearLayout) metrics.getChildAt(2)).getChildAt(0);
-
-        poolDetails = label(
-                "Block candidates: —    Immature: —\nNetwork height: —",
-                MUTED, 11);
-        poolDetails.setPadding(0, dp(12), 0, dp(4));
-        content.addView(poolDetails);
-
-        TextView networkTitle = label("NETWORK INTELLIGENCE", SILVER, 12);
-        networkTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        networkTitle.setPadding(0, dp(25), 0, dp(10));
-        content.addView(networkTitle);
-
-        LinearLayout networkCard = card();
-        networkCard.addView(label("DEVICE CONNECTIVITY", CYAN, 10));
-        output = label("Checking available networks...", SILVER, 13);
-        output.setPadding(0, dp(12), 0, 0);
-        networkCard.addView(output);
-        content.addView(networkCard);
-
-        Button refresh = new Button(this);
-        refresh.setText("REFRESH LIVE INTELLIGENCE");
-        refresh.setTextColor(BLACK);
-        refresh.setTextSize(12);
-        refresh.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        refresh.setAllCaps(true);
-        refresh.setBackground(round(CYAN, 12));
-        refresh.setOnClickListener(v -> {
-            refreshNetworks();
-            refreshPoolStats();
-        });
-
-        LinearLayout.LayoutParams buttonParams =
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        buttonParams.topMargin = dp(16);
-        content.addView(refresh, buttonParams);
-
-        LinearLayout jett = card();
-        TextView jettTitle = label("JETT  /  OPERATIONS ASSISTANT", MINT, 11);
-        jettTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        jett.addView(jettTitle);
-        TextView jettNote = label(
-                "Operational intelligence interface foundation. "
-                + "Pool figures are read from the live API; device diagnostics "
-                + "are measured locally. No simulated mining metrics.",
-                MUTED, 12);
-        jettNote.setPadding(0, dp(8), 0, 0);
-        jett.addView(jettNote);
-
-        LinearLayout.LayoutParams jettParams =
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-        jettParams.topMargin = dp(20);
-        content.addView(jett, jettParams);
-
-        TextView footer = label(
-                "MIDNIGHT 2030  ·  ANDROID INTELLIGENCE", MUTED, 10);
-        footer.setGravity(Gravity.CENTER);
-        footer.setPadding(0, dp(26), 0, dp(4));
-        content.addView(footer);
+        TextView sub = text("ETHEREUM CLASSIC  /  MINING INTELLIGENCE", MUTED, 9);
+        sub.setLetterSpacing(0.12f);
+        sub.setPadding(0, dp(6), 0, 0);
+        header.addView(sub);
+        appRoot.addView(header);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BLACK);
-        scroll.addView(content);
-        setContentView(scroll);
+        pageBody = new LinearLayout(this);
+        pageBody.setOrientation(LinearLayout.VERTICAL);
+        pageBody.setPadding(dp(20), dp(5), dp(20), dp(24));
+        scroll.addView(pageBody);
+        appRoot.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        NetworkRequest request = new NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build();
-
-        callback = new ConnectivityManager.NetworkCallback() {
-            @Override
-            public void onAvailable(Network network) {
-                refreshNetworks();
-                refreshPoolStats();
-            }
-
-            @Override
-            public void onLost(Network network) {
-                refreshNetworks();
-            }
-
-            @Override
-            public void onCapabilitiesChanged(
-                    Network network, NetworkCapabilities caps) {
-                refreshNetworks();
-            }
+        LinearLayout nav = new LinearLayout(this);
+        navigationBar = nav;
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER);
+        nav.setPadding(dp(5), dp(8), dp(5), dp(8));
+        nav.setBackground(round(PANEL, 18));
+        String[][] items = {
+                {"HOME", "⌂"}, {"MINING", "◈"}, {"NETWORK", "◎"},
+                {"WALLET", "◇"}, {"JETT", "✳"}
         };
-
-        connectivity.registerNetworkCallback(request, callback);
-        refreshNetworks();
-        refreshPoolStats();
-        mainHandler.postDelayed(poolPoll, POLL_INTERVAL_MS);
+        for (String[] item : items) {
+            final String key = item[0];
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(3), dp(4), dp(3), dp(4));
+            TextView glyph = text(item[1], key.equals(activePage) ? CYAN : MUTED, 18);
+            glyph.setGravity(Gravity.CENTER);
+            TextView label = text(key, key.equals(activePage) ? WHITE : MUTED, 8);
+            label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            label.setGravity(Gravity.CENTER);
+            tab.addView(glyph);
+            tab.addView(label);
+            tab.setOnClickListener(v -> {
+                activePage = key;
+                renderPage();
+            });
+            nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
+        navParams.setMargins(dp(14), dp(5), dp(14), dp(10));
+        appRoot.addView(nav, navParams);
+        setContentView(appRoot);
     }
 
-    private LinearLayout metricValue(String value, String name, float weight) {
-        LinearLayout box = card();
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, weight);
-        params.setMargins(dp(3), 0, dp(3), 0);
-        box.setLayoutParams(params);
+    private void renderPage() {
+        if (pageBody == null) return;
+        pageBody.removeAllViews();
+        switch (activePage) {
+            case "MINING": renderMining(); break;
+            case "NETWORK": renderNetwork(); break;
+            case "WALLET": renderWallet(); break;
+            case "JETT": renderJett(); break;
+            default: renderHome(); break;
+        }
+        updateHeader();
+        updateNavigation();
+    }
 
-        TextView number = label(value, CYAN, 18);
-        number.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        box.addView(number);
+    private void updateNavigation() {
+        if (navigationBar == null) return;
+        for (int i = 0; i < navigationBar.getChildCount(); i++) {
+            LinearLayout tab = (LinearLayout) navigationBar.getChildAt(i);
+            boolean selected = NAV_KEYS[i].equals(activePage);
+            ((TextView) tab.getChildAt(0)).setTextColor(selected ? CYAN : MUTED);
+            ((TextView) tab.getChildAt(1)).setTextColor(selected ? WHITE : MUTED);
+        }
+    }
 
-        TextView caption = label(name, MUTED, 8);
-        caption.setPadding(0, dp(7), 0, 0);
-        box.addView(caption);
-        return box;
+    private void renderHome() {
+        pageTitle("COMMAND CENTRE", "A live operational view of the MIDNIGHT pool.");
+        LinearLayout hero = card();
+        TextView eyebrow = text("POOL TELEMETRY  /  MAINNET", CYAN, 9);
+        eyebrow.setLetterSpacing(0.1f);
+        hero.addView(eyebrow);
+        poolHashrate = text(formatHashrate(currentHashrate), WHITE, 31);
+        poolHashrate.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        poolHashrate.setPadding(0, dp(10), 0, 0);
+        hero.addView(poolHashrate);
+        TextView unit = text("POOL HASHRATE", MUTED, 9);
+        unit.setLetterSpacing(0.12f);
+        hero.addView(unit);
+        TextView note = text("Observed from the public MIDNIGHT API. This is pool-wide, not a device-only measurement.", MUTED, 11);
+        note.setPadding(0, dp(10), 0, 0);
+        hero.addView(note);
+        add(hero);
+
+        section("LIVE OPERATIONS");
+        LinearLayout row1 = horizontal();
+        row1.addView(metricCard("—", "MINERS ONLINE", CYAN), weighted());
+        row1.addView(metricCard("—", "MATURED BLOCKS", MINT), weighted());
+        add(row1);
+        LinearLayout row2 = horizontal();
+        row2.addView(metricCard("—", "IMMATURE BLOCKS", GOLD), weighted());
+        row2.addView(metricCard("—", "CANDIDATES", CYAN), weighted());
+        add(row2);
+        minersOnline = metricNumber(row1, 0);
+        maturedBlocks = metricNumber(row1, 1);
+        immatureBlocks = metricNumber(row2, 0);
+        candidates = metricNumber(row2, 1);
+
+        section("NETWORK PULSE");
+        LinearLayout network = card();
+        networkHeight = text("HEIGHT  /  " + (currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE"), WHITE, 13);
+        networkHeight.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        network.addView(networkHeight);
+        networkDifficulty = text("DIFFICULTY  /  " + currentDifficulty, MUTED, 11);
+        networkDifficulty.setPadding(0, dp(8), 0, 0);
+        network.addView(networkDifficulty);
+        networkSummary = text("Waiting for a verified network snapshot.", MUTED, 11);
+        networkSummary.setPadding(0, dp(10), 0, 0);
+        network.addView(networkSummary);
+        add(network);
+
+        section("OPERATIONAL STATUS");
+        LinearLayout status = card();
+        minerSummary = text("Miner telemetry is loading.", WHITE, 12);
+        status.addView(minerSummary);
+        blockSummary = text("Block lifecycle data is loading.", MUTED, 11);
+        blockSummary.setPadding(0, dp(8), 0, 0);
+        status.addView(blockSummary);
+        lastUpdated = text("LAST UPDATE  /  WAITING", MUTED, 9);
+        lastUpdated.setPadding(0, dp(12), 0, 0);
+        status.addView(lastUpdated);
+        add(status);
+        addRefreshButton();
+        updateMetrics();
+    }
+
+    private void renderMining() {
+        pageTitle("MINING OPERATIONS", "Pool-wide worker telemetry and share activity.");
+        LinearLayout hero = card();
+        hero.addView(text("POOL HASHRATE", MUTED, 9));
+        TextView rate = text(formatHashrate(currentHashrate), WHITE, 28);
+        rate.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        rate.setPadding(0, dp(7), 0, dp(3));
+        hero.addView(rate);
+        hero.addView(text(currentMiners >= 0 ? currentMiners + " registered / online pool miners" : "Miner count awaiting verified data", MUTED, 11));
+        add(hero);
+
+        section("WORKER HEALTH");
+        LinearLayout row = horizontal();
+        row.addView(metricCard(onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—", "ONLINE", MINT), weighted());
+        row.addView(metricCard(offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—", "OFFLINE", GOLD), weighted());
+        add(row);
+        LinearLayout details = card();
+        details.addView(text("WHAT THESE NUMBERS MEAN", CYAN, 9));
+        details.addView(spacedText("Pool hashrate is aggregated across connected pool miners. Individual device hashrate and share acceptance require worker-level records; this screen will not infer them from pool totals.", WHITE));
+        details.addView(spacedText("Worker-level list and accepted / stale / invalid share breakdown are the next data integration layer.", MUTED));
+        add(details);
+        section("DEVICE INTEGRATION");
+        LinearLayout device = card();
+        device.addView(text("LOCAL DEVICE STATUS", WHITE, 12));
+        device.addView(spacedText("Android connectivity diagnostics are available in this app foundation. Native miner-service controls and per-device thermal telemetry are not yet connected.", MUTED));
+        add(device);
+        addRefreshButton();
+    }
+
+    private void renderNetwork() {
+        pageTitle("ETC NETWORK", "Mainnet observations from MIDNIGHT's connected nodes.");
+        LinearLayout hero = card();
+        hero.addView(text("OBSERVED MAINNET HEIGHT", CYAN, 9));
+        TextView height = text(currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE", WHITE, 27);
+        height.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        height.setPadding(0, dp(8), 0, dp(3));
+        hero.addView(height);
+        hero.addView(text("Node observations are not a substitute for independent block-explorer verification.", MUTED, 10));
+        add(hero);
+        section("DEVICE CONNECTIVITY");
+        LinearLayout connectivityCard = card();
+        networkStatusText = text(networkStatus, WHITE, 11);
+        connectivityCard.addView(networkStatusText);
+        add(connectivityCard);
+
+        section("NETWORK PARAMETERS");
+        LinearLayout params = card();
+        addPair(params, "Difficulty", currentDifficulty);
+        addPair(params, "Pool candidates", currentCandidates >= 0 ? String.valueOf(currentCandidates) : "Unavailable");
+        addPair(params, "Immature blocks", currentImmature >= 0 ? String.valueOf(currentImmature) : "Unavailable");
+        addPair(params, "Matured blocks", currentMatured >= 0 ? String.valueOf(currentMatured) : "Unavailable");
+        add(params);
+        section("BLOCK LIFECYCLE");
+        LinearLayout lifecycle = card();
+        lifecycle.addView(text("CANDIDATE  →  ACCEPTED  →  CANONICAL  →  MATURED", CYAN, 10));
+        lifecycle.addView(spacedText("A candidate is not yet a canonical Mainnet block. A matured block is not a wallet payout. MIDNIGHT keeps these stages separate.", WHITE));
+        add(lifecycle);
+        addRefreshButton();
+    }
+
+    private void renderWallet() {
+        pageTitle("REWARDS & PAYOUTS", "A transparent view of mining value and settlement.");
+        LinearLayout hero = card();
+        hero.addView(text("POOL REWARD LEDGER", GOLD, 9));
+        TextView title = text("Wallet balance not connected", WHITE, 19);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setPadding(0, dp(9), 0, dp(5));
+        hero.addView(title);
+        hero.addView(text("Pool-wide matured block counts are available, but they are not an individual wallet balance.", MUTED, 11));
+        add(hero);
+        section("POOL BLOCK STATUS");
+        LinearLayout row = horizontal();
+        row.addView(metricCard(currentMatured >= 0 ? String.valueOf(currentMatured) : "—", "MATURED", MINT), weighted());
+        row.addView(metricCard(currentImmature >= 0 ? String.valueOf(currentImmature) : "—", "IMMATURE", GOLD), weighted());
+        add(row);
+        LinearLayout info = card();
+        info.addView(text("ACCOUNT CONNECTION REQUIRED", CYAN, 9));
+        info.addView(spacedText("To show your actual earned balance, pending rewards and payment receipts, MIDNIGHT needs your pool account wallet address. No wallet address is currently configured in this app.", WHITE));
+        info.addView(spacedText("No funds, earnings or payouts are estimated or invented on this screen.", MUTED));
+        add(info);
+        section("PAYOUT INTEGRITY");
+        LinearLayout integrity = card();
+        integrity.addView(text("ONLY VERIFIED SETTLEMENTS", WHITE, 12));
+        integrity.addView(spacedText("Future payment records will be tied to actual pool payment entries and transaction hashes. A matured block is never presented as a completed payment.", MUTED));
+        add(integrity);
+    }
+
+    private void renderJett() {
+        pageTitle("JETT INTELLIGENCE", "Evidence-led operations assistance for the MIDNIGHT ecosystem.");
+        LinearLayout hero = card();
+        hero.addView(text("JETT  /  INTELLIGENCE CORE", MINT, 9));
+        TextView title = text("Operational awareness", WHITE, 23);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setPadding(0, dp(8), 0, dp(5));
+        hero.addView(title);
+        hero.addView(text("This first layer interprets verified application telemetry. Advanced language-model reasoning, voice and predictive models will be integrated as separate, testable capabilities.", MUTED, 11));
+        add(hero);
+        section("LIVE EVIDENCE");
+        LinearLayout evidence = card();
+        evidence.addView(text("POOL FEED", CYAN, 9));
+        evidence.addView(spacedText(hasStats ? "A valid pool statistics snapshot has been received." : "No valid pool statistics snapshot is currently available.", WHITE));
+        evidence.addView(text("WORKER FEED", CYAN, 9));
+        evidence.addView(spacedText(hasMiners ? "The miner endpoint has returned worker summary data." : "Worker summary data is not yet verified.", WHITE));
+        evidence.addView(text("BLOCK FEED", CYAN, 9));
+        evidence.addView(spacedText(hasBlocks ? "The blocks endpoint has returned lifecycle data." : "Block lifecycle data is not yet verified.", WHITE));
+        add(evidence);
+        section("RULE-BASED OBSERVATIONS");
+        LinearLayout insight = card();
+        jettSummary = text(buildJettInsight(), WHITE, 12);
+        insight.addView(jettSummary);
+        add(insight);
+        LinearLayout boundary = card();
+        boundary.addView(text("TRUST BOUNDARY", GOLD, 9));
+        boundary.addView(spacedText("JETT does not control miners, change thermal limits, sign transactions or move funds in this release. Recommendations and future actions will require explicit permissions.", MUTED));
+        add(boundary);
+        addRefreshButton();
+    }
+
+    private void pageTitle(String title, String subtitle) {
+        TextView t = text(title, WHITE, 20);
+        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        t.setLetterSpacing(0.05f);
+        t.setPadding(0, dp(10), 0, dp(5));
+        add(t);
+        TextView s = text(subtitle, MUTED, 11);
+        s.setPadding(0, 0, 0, dp(17));
+        add(s);
+    }
+
+    private void section(String value) {
+        TextView t = text(value, MUTED, 9);
+        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        t.setLetterSpacing(0.12f);
+        t.setPadding(0, dp(19), 0, dp(9));
+        add(t);
     }
 
     private LinearLayout card() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(15), dp(15), dp(15), dp(15));
-        box.setBackground(round(GRAPHITE, 14));
+        box.setBackground(round(PANEL, 15, Color.rgb(38, 47, 54)));
         return box;
     }
 
-    private TextView label(String value, int color, float size) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextColor(color);
-        view.setTextSize(size);
-        return view;
+    private View metricCard(String value, String label, int accent) {
+        LinearLayout box = card();
+        TextView number = text(value, accent, 21);
+        number.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        box.addView(number);
+        TextView caption = text(label, MUTED, 8);
+        caption.setLetterSpacing(0.07f);
+        caption.setPadding(0, dp(5), 0, 0);
+        box.addView(caption);
+        return box;
+    }
+
+    private TextView metricNumber(LinearLayout row, int index) {
+        LinearLayout box = (LinearLayout) row.getChildAt(index);
+        return (TextView) box.getChildAt(0);
+    }
+
+    private LinearLayout horizontal() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams weighted() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+        p.setMargins(dp(3), 0, dp(3), 0);
+        return p;
+    }
+
+    private void add(View view) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.bottomMargin = dp(8);
+        pageBody.addView(view, p);
+    }
+
+    private TextView text(String value, int color, float size) {
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTextColor(color);
+        v.setTextSize(size);
+        return v;
+    }
+
+    private TextView spacedText(String value, int color) {
+        TextView v = text(value, color, 11);
+        v.setPadding(0, dp(8), 0, 0);
+        return v;
+    }
+
+    private void addPair(LinearLayout box, String left, String right) {
+        LinearLayout row = horizontal();
+        TextView a = text(left, MUTED, 11);
+        TextView b = text(right, WHITE, 11);
+        b.setGravity(Gravity.RIGHT);
+        row.addView(a, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(b);
+        box.addView(row);
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(39, 47, 53));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(1));
+        p.topMargin = dp(10);
+        p.bottomMargin = dp(10);
+        box.addView(divider, p);
+    }
+
+    private GradientDrawable round(int color, int radius, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radius));
+        d.setStroke(dp(1), stroke);
+        return d;
     }
 
     private GradientDrawable round(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        shape.setStroke(dp(1), Color.rgb(35, 44, 51));
-        return shape;
+        return round(color, radius, Color.rgb(38, 47, 54));
     }
 
-    private int dp(int value) {
-        return (int) (value * getResources()
-                .getDisplayMetrics().density + 0.5f);
+    private int dp(int n) {
+        return (int) (n * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private void refreshPoolStats() {
-        if (!alive || !poolRequestRunning.compareAndSet(false, true)) return;
-        workers.execute(() -> {
-            HttpURLConnection connection = null;
+    private void addRefreshButton() {
+        Button button = new Button(this);
+        button.setText("REFRESH VERIFIED DATA");
+        button.setTextColor(BLACK);
+        button.setTextSize(11);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setAllCaps(true);
+        button.setBackground(round(CYAN, 12, CYAN));
+        button.setOnClickListener(v -> {
+            fetchStats();
+            fetchMiners();
+            fetchBlocks();
+        });
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(48));
+        p.topMargin = dp(10);
+        add(button);
+    }
+
+    private void updateHeader() {
+        if (feedBadge == null) return;
+        feedBadge.setText(hasStats ? "●  LIVE FEED" : "●  " + feedMessage);
+        feedBadge.setTextColor(hasStats ? MINT : CYAN);
+    }
+
+    private void updateMetrics() {
+        updateHeader();
+        if (poolHashrate != null) poolHashrate.setText(formatHashrate(currentHashrate));
+        if (minersOnline != null) minersOnline.setText(currentMiners >= 0 ? String.valueOf(currentMiners) : "—");
+        if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
+        if (immatureBlocks != null) immatureBlocks.setText(currentImmature >= 0 ? String.valueOf(currentImmature) : "—");
+        if (candidates != null) candidates.setText(currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—");
+        if (networkHeight != null) networkHeight.setText("HEIGHT  /  " + (currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE"));
+        if (networkDifficulty != null) networkDifficulty.setText("DIFFICULTY  /  " + currentDifficulty);
+        if (networkSummary != null) networkSummary.setText("Pool node observation. Latest valid snapshot: " + (lastSnapshotTime > 0 ? time(lastSnapshotTime) : "not yet received"));
+        if (minerSummary != null) minerSummary.setText(hasMiners
+                ? "Miner endpoint received. Online: " + (onlineMiners >= 0 ? onlineMiners : "unavailable")
+                    + "  ·  Offline: " + (offlineMiners >= 0 ? offlineMiners : "unavailable")
+                : "Worker endpoint has not returned verified data.");
+        if (blockSummary != null) blockSummary.setText(hasBlocks
+                ? "Block lifecycle endpoint received. Counts are shown separately from wallet payouts."
+                : "Block lifecycle endpoint has not returned verified data.");
+        if (lastUpdated != null) lastUpdated.setText("LAST UPDATE  /  " + (lastSnapshotTime > 0 ? time(lastSnapshotTime) : "WAITING"));
+        if (jettSummary != null) jettSummary.setText(buildJettInsight());
+        if (networkStatusText != null) networkStatusText.setText(networkStatus);
+        if (!"HOME".equals(activePage)) renderPage();
+    }
+
+    private String buildJettInsight() {
+        if (!hasStats) return "No verified pool snapshot is available. JETT will not infer mining health without evidence.";
+        if (currentMiners == 0) return "Observation: the pool API currently reports zero miners. This is a pool-wide count, not proof that a particular device has stopped. Check worker records before diagnosing a device.";
+        if (Double.isNaN(currentHashrate)) return "Observation: the pool has returned a miner count but no usable hashrate value. JETT needs a complete snapshot before assessing performance.";
+        return "Observation: the pool reports " + formatHashrate(currentHashrate)
+                + " and " + currentMiners + " miners. These are aggregate pool measurements. "
+                + "JETT is monitoring verified snapshots; trend and anomaly analysis will require a longer history.";
+    }
+
+    private void fetchStats() {
+        if (!alive || !statsBusy.compareAndSet(false, true)) return;
+        io.execute(() -> {
+            HttpURLConnection c = null;
             try {
-                URL url = new URL(STATS_URL);
-                connection = (HttpURLConnection) url.openConnection();
-                connection.setRequestMethod("GET");
-                connection.setConnectTimeout(8000);
-                connection.setReadTimeout(8000);
-                connection.setUseCaches(false);
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("Cache-Control", "no-cache");
-
-                int code = connection.getResponseCode();
-                if (code != HttpURLConnection.HTTP_OK) {
-                    throw new IOException("HTTP " + code);
-                }
-
-                String body = readBody(connection.getInputStream());
-                JSONObject root = new JSONObject(body);
+                c = open("stats");
+                JSONObject root = new JSONObject(read(c.getInputStream()));
                 JSONObject stats = root.optJSONObject("stats");
-                if (stats == null || !root.has("hashrate")
-                        || !root.has("minersTotal")) {
-                    throw new IOException("Pool stats snapshot not ready");
-                }
-
-                double hashrate = root.optDouble("hashrate", Double.NaN);
+                if (stats == null || !root.has("hashrate") || !root.has("minersTotal"))
+                    throw new IOException("Pool snapshot not ready");
+                double hr = root.optDouble("hashrate", Double.NaN);
                 int miners = root.optInt("minersTotal", -1);
                 int matured = root.optInt("maturedTotal", -1);
                 int immature = root.optInt("immatureTotal", -1);
-                int candidates = root.optInt("candidatesTotal", -1);
-                long height = highestNodeHeight(root.optJSONArray("nodes"));
-
-                if (Double.isNaN(hashrate) || miners < 0
-                        || matured < 0 || immature < 0 || candidates < 0) {
-                    throw new IOException("Incomplete pool stats snapshot");
-                }
-
-                final String hrText = formatHashrate(hashrate);
-                final String minersText = Integer.toString(miners);
-                final String maturedText = Integer.toString(matured);
-                final String details = "Block candidates: " + candidates
-                        + "    Immature: " + immature
-                        + "\nNetwork height: "
-                        + (height > 0 ? Long.toString(height) : "unavailable");
-                final String status = "LIVE  ·  " + new java.text.SimpleDateFormat(
-                        "HH:mm:ss", Locale.getDefault()).format(new java.util.Date());
-
-                runOnUiThread(() -> {
-                    if (!alive) return;
-                    poolHashrate.setText(hrText);
-                    poolMiners.setText(minersText);
-                    poolMatured.setText(maturedText);
-                    poolDetails.setText(details);
-                    poolStatus.setText(status);
-                    poolStatus.setTextColor(MINT);
-                    hasPoolSnapshot = true;
-                });
-            } catch (Exception error) {
-                final String message = error.getClass().getSimpleName();
-                runOnUiThread(() -> {
-                    if (!alive) return;
-                    poolStatus.setText(hasPoolSnapshot
-                            ? "FEED INTERRUPTED  ·  LAST SNAPSHOT RETAINED"
-                            : "FEED UNAVAILABLE  ·  " + message);
-                    poolStatus.setTextColor(CYAN);
-                    if (!hasPoolSnapshot) {
-                        poolHashrate.setText("—");
-                        poolMiners.setText("—");
-                        poolMatured.setText("—");
-                        poolDetails.setText(
-                                "No verified pool snapshot available.\n"
-                                + "Check connectivity and retry.");
+                int cand = root.optInt("candidatesTotal", -1);
+                if (Double.isNaN(hr) || miners < 0 || matured < 0 || immature < 0 || cand < 0)
+                    throw new IOException("Incomplete pool snapshot");
+                JSONArray nodes = root.optJSONArray("nodes");
+                long height = 0L;
+                String difficulty = "Unavailable";
+                if (nodes != null) {
+                    for (int i = 0; i < nodes.length(); i++) {
+                        JSONObject node = nodes.optJSONObject(i);
+                        if (node == null) continue;
+                        long h = parseLong(node.optString("height", "0"));
+                        if (h >= height) {
+                            height = h;
+                            String d = node.optString("difficulty", "");
+                            if (!d.isEmpty()) difficulty = compactBigNumber(d);
+                        }
                     }
+                }
+                final long finalHeight = height;
+                final String finalDifficulty = difficulty;
+                runOnUiThread(() -> {
+                    if (!alive) return;
+                    currentHashrate = hr;
+                    currentMiners = miners;
+                    currentMatured = matured;
+                    currentImmature = immature;
+                    currentCandidates = cand;
+                    currentHeight = finalHeight;
+                    currentDifficulty = finalDifficulty;
+                    lastSnapshotTime = System.currentTimeMillis();
+                    hasStats = true;
+                    feedMessage = "LIVE";
+                    updateMetrics();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!alive) return;
+                    if (!hasStats) feedMessage = "FEED UNAVAILABLE";
+                    updateHeader();
                 });
             } finally {
-                if (connection != null) connection.disconnect();
-                poolRequestRunning.set(false);
+                if (c != null) c.disconnect();
+                statsBusy.set(false);
             }
         });
     }
 
-    private String readBody(InputStream input) throws IOException {
+    private void fetchMiners() {
+        if (!alive || !minersBusy.compareAndSet(false, true)) return;
+        io.execute(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = open("miners");
+                JSONObject root = new JSONObject(read(c.getInputStream()));
+                JSONObject miners = root.optJSONObject("miners");
+                if (miners == null) throw new IOException("Miner list unavailable");
+                int online = 0;
+                int offline = 0;
+                java.util.Iterator<String> keys = miners.keys();
+                while (keys.hasNext()) {
+                    JSONObject miner = miners.optJSONObject(keys.next());
+                    if (miner == null) continue;
+                    if (miner.optBoolean("offline", true)) offline++; else online++;
+                }
+                final int on = online;
+                final int off = offline;
+                runOnUiThread(() -> {
+                    if (!alive) return;
+                    onlineMiners = on;
+                    offlineMiners = off;
+                    hasMiners = true;
+                    updateMetrics();
+                });
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+                minersBusy.set(false);
+            }
+        });
+    }
+
+    private void fetchBlocks() {
+        if (!alive || !blocksBusy.compareAndSet(false, true)) return;
+        io.execute(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = open("blocks");
+                JSONObject root = new JSONObject(read(c.getInputStream()));
+                if (!root.has("matured") && !root.has("immature") && !root.has("candidates"))
+                    throw new IOException("Block records unavailable");
+                runOnUiThread(() -> {
+                    if (!alive) return;
+                    hasBlocks = true;
+                    updateMetrics();
+                });
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+                blocksBusy.set(false);
+            }
+        });
+    }
+
+    private HttpURLConnection open(String endpoint) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(API + endpoint).openConnection();
+        c.setRequestMethod("GET");
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        c.setUseCaches(false);
+        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("Cache-Control", "no-cache");
+        int code = c.getResponseCode();
+        if (code != HttpURLConnection.HTTP_OK) {
+            c.disconnect();
+            throw new IOException("HTTP " + code);
+        }
+        return c;
+    }
+
+    private String read(InputStream input) throws IOException {
         StringBuilder body = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(input, StandardCharsets.UTF_8))) {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
-            while ((line = reader.readLine()) != null) body.append(line);
+            while ((line = r.readLine()) != null) body.append(line);
         }
         return body.toString();
     }
 
-    private long highestNodeHeight(JSONArray nodes) {
-        if (nodes == null) return 0L;
-        long highest = 0L;
-        for (int i = 0; i < nodes.length(); i++) {
-            JSONObject node = nodes.optJSONObject(i);
-            if (node == null) continue;
-            String value = node.optString("height", "0");
-            try {
-                highest = Math.max(highest, Long.parseLong(value));
-            } catch (NumberFormatException ignored) {
+    private void registerNetworkMonitor() {
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                fetchStats(); fetchMiners(); fetchBlocks(); refreshNetworkStatus();
+            }
+            @Override public void onLost(Network network) {
+                refreshNetworkStatus();
+            }
+            @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                refreshNetworkStatus();
+            }
+        };
+        try {
+            connectivity.registerNetworkCallback(request, networkCallback);
+        } catch (Exception ignored) {
+        }
+        refreshNetworkStatus();
+    }
+
+    private void refreshNetworkStatus() {
+        if (!alive) return;
+        Network[] available;
+        try {
+            available = connectivity.getAllNetworks();
+        } catch (Exception e) {
+            networkStatus = "Android network status unavailable.";
+            runOnUiThread(() -> {
+                if (networkStatusText != null) networkStatusText.setText(networkStatus);
+            });
+            return;
+        }
+        if (available.length == 0) {
+            networkStatus = "No active internet-capable network detected.";
+            runOnUiThread(() -> {
+                if (networkStatusText != null) networkStatusText.setText(networkStatus);
+            });
+            return;
+        }
+        io.execute(() -> {
+            StringBuilder report = new StringBuilder();
+            for (Network network : available) {
+                if (!alive) return;
+                NetworkCapabilities caps;
+                try {
+                    caps = connectivity.getNetworkCapabilities(network);
+                } catch (Exception e) {
+                    continue;
+                }
+                if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                    continue;
+                boolean wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                boolean cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                String kind = wifi ? "WI-FI" : (cellular ? "CELLULAR" : "OTHER");
+                String validation = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        ? "ANDROID VALIDATED" : "NOT VALIDATED";
+                String probe = probeNetwork(network);
+                if (report.length() > 0) report.append("\n");
+                report.append(kind).append("  ·  ").append(validation)
+                        .append("\nIndependent DNS / TCP 443 probe: ").append(probe);
+            }
+            final String result = report.length() == 0
+                    ? "No internet-capable Wi-Fi or cellular network detected."
+                    : report.toString();
+            networkStatus = result;
+            runOnUiThread(() -> {
+                if (alive && networkStatusText != null) networkStatusText.setText(result);
+            });
+        });
+    }
+
+    private String probeNetwork(Network network) {
+        Socket socket = null;
+        try {
+            InetAddress[] addresses = network.getAllByName("connectivitycheck.gstatic.com");
+            if (addresses.length == 0) return "DNS failed";
+            socket = network.getSocketFactory().createSocket();
+            socket.connect(new InetSocketAddress(addresses[0], 443), 4000);
+            return "DNS OK · TCP/443 OK";
+        } catch (Exception e) {
+            return "unavailable (" + e.getClass().getSimpleName() + ")";
+        } finally {
+            if (socket != null) {
+                try { socket.close(); } catch (IOException ignored) { }
             }
         }
-        return highest;
     }
 
     private String formatHashrate(double value) {
-        if (value < 0 || Double.isNaN(value) || Double.isInfinite(value)) {
-            return "—";
-        }
+        if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) return "—";
         String[] units = {"H/s", "KH/s", "MH/s", "GH/s", "TH/s", "PH/s"};
-        int unit = 0;
-        while (value >= 1000.0 && unit < units.length - 1) {
-            value /= 1000.0;
-            unit++;
-        }
-        return String.format(Locale.US, "%.2f %s", value, units[unit]);
+        int i = 0;
+        while (value >= 1000 && i < units.length - 1) { value /= 1000; i++; }
+        return String.format(Locale.US, "%.2f %s", value, units[i]);
     }
 
-    private void refreshNetworks() {
-        if (!alive) return;
-
-        Network[] all = connectivity.getAllNetworks();
-        List<Network> snapshot = new ArrayList<>();
-
-        for (Network network : all) {
-            NetworkCapabilities caps =
-                    connectivity.getNetworkCapabilities(network);
-            if (caps != null && caps.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                snapshot.add(network);
-            }
-        }
-
-        runOnUiThread(() -> {
-            if (alive) output.setText(
-                    "Checking available networks independently...\n");
-        });
-
-        int found = 0;
-        for (Network network : snapshot) {
-            NetworkCapabilities caps =
-                    connectivity.getNetworkCapabilities(network);
-            if (caps == null) continue;
-
-            boolean wifi = caps.hasTransport(
-                    NetworkCapabilities.TRANSPORT_WIFI);
-            boolean cellular = caps.hasTransport(
-                    NetworkCapabilities.TRANSPORT_CELLULAR);
-
-            if (!wifi && !cellular) continue;
-            found++;
-
-            final String kind = wifi ? "WI-FI" : "CELLULAR";
-            final String validation = caps.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    ? "VALIDATED" : "NOT VALIDATED";
-
-            runOnUiThread(() -> {
-                if (alive) output.append(
-                        "\n" + kind + "\nAndroid: " + validation + "\n");
-            });
-
-            workers.execute(() -> {
-                String result = probe(network);
-                if (alive) {
-                    runOnUiThread(() -> {
-                        if (alive) output.append(
-                                kind + " independent probe: "
-                                        + result + "\n");
-                    });
-                }
-            });
-        }
-
-        if (found == 0) {
-            runOnUiThread(() -> {
-                if (alive) output.setText(
-                        "No available Wi-Fi or cellular network "
-                                + "with INTERNET capability.\n");
-            });
-        }
-    }
-
-    private String probe(Network network) {
-        Socket socket = null;
+    private String compactBigNumber(String value) {
         try {
-            InetAddress[] addresses =
-                    network.getAllByName("connectivitycheck.gstatic.com");
-            if (addresses.length == 0) return "DNS FAILED";
-
-            socket = network.getSocketFactory().createSocket();
-            socket.connect(
-                    new InetSocketAddress(addresses[0], 443), 4000);
-            return "DNS OK; TCP/443 OK";
-        } catch (Exception e) {
-            return "UNAVAILABLE (" + e.getClass().getSimpleName() + ")";
-        } finally {
-            if (socket != null) {
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
-                }
-            }
-        }
+            java.math.BigDecimal n = new java.math.BigDecimal(value);
+            if (n.signum() == 0) return "0";
+            return n.stripTrailingZeros().toPlainString();
+        } catch (Exception e) { return value; }
     }
 
-    @Override
-    protected void onDestroy() {
+    private long parseLong(String value) {
+        try { return Long.parseLong(value); } catch (Exception e) { return 0L; }
+    }
+
+    private String longNumber(long value) {
+        return String.format(Locale.US, "%,d", value);
+    }
+
+    private String time(long millis) {
+        return new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                .format(new java.util.Date(millis));
+    }
+
+    @Override protected void onDestroy() {
         alive = false;
-        mainHandler.removeCallbacks(poolPoll);
-
-        if (callback != null) {
-            try {
-                connectivity.unregisterNetworkCallback(callback);
-            } catch (Exception ignored) {
-            }
+        handler.removeCallbacks(poll);
+        if (networkCallback != null) {
+            try { connectivity.unregisterNetworkCallback(networkCallback); }
+            catch (Exception ignored) { }
         }
-
-        workers.shutdownNow();
+        io.shutdownNow();
         super.onDestroy();
     }
 }
