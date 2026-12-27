@@ -105,6 +105,10 @@ public final class MainActivity extends Activity {
     private volatile boolean alive = true;
     private boolean hasStats = false;
     private boolean hasMiners = false;
+    private JSONObject previousMinerSnapshot = null;
+    private String jettLatestEvent = "";
+    private LinearLayout jettEventCard;
+    private TextView jettEventText;
     private boolean hasBlocks = false;
     private String activePage = "HOME";
     private String feedMessage = "CONNECTING TO VERIFIED FEED";
@@ -274,6 +278,40 @@ public final class MainActivity extends Activity {
         sub.setLetterSpacing(0.12f);
         sub.setPadding(0, dp(6), 0, 0);
         header.addView(sub);
+
+        jettEventCard = new LinearLayout(this);
+        jettEventCard.setOrientation(LinearLayout.VERTICAL);
+        jettEventCard.setPadding(dp(14), dp(11), dp(14), dp(11));
+        jettEventCard.setBackgroundColor(PANEL);
+        LinearLayout.LayoutParams eventParams = new LinearLayout.LayoutParams(
+            -1, -2);
+        eventParams.topMargin = dp(13);
+        jettEventCard.setVisibility(View.GONE);
+
+        TextView eventLabel = text("JETT  /  NETWORK EVENT", CYAN, 9);
+        eventLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        eventLabel.setLetterSpacing(0.10f);
+        jettEventCard.addView(eventLabel);
+
+        jettEventText = text("", WHITE, 12);
+        jettEventText.setPadding(0, dp(7), 0, dp(9));
+        jettEventCard.addView(jettEventText);
+
+        Button askJett = new Button(this);
+        askJett.setText("ASK JETT");
+        askJett.setTextColor(CYAN);
+        askJett.setOnClickListener(v -> {
+            activePage = "JETT";
+            renderPage();
+        });
+        jettEventCard.addView(askJett);
+        header.addView(jettEventCard, eventParams);
+
+        if (!jettLatestEvent.isEmpty()) {
+            jettEventText.setText(jettLatestEvent);
+            jettEventCard.setVisibility(View.VISIBLE);
+        }
+
         appRoot.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -1012,6 +1050,40 @@ public final class MainActivity extends Activity {
                 final JSONObject snapshot = miners;
                 runOnUiThread(() -> {
                     if (!alive) return;
+                    String event = "";
+                    if (previousMinerSnapshot != null) {
+                        java.util.Iterator<String> currentKeys = snapshot.keys();
+                        while (currentKeys.hasNext()) {
+                            String key = currentKeys.next();
+                            JSONObject current = snapshot.optJSONObject(key);
+                            JSONObject previous = previousMinerSnapshot.optJSONObject(key);
+
+                            if (previous == null) {
+                                event = "A new miner has appeared in the pool feed. JETT can inspect its reported status.";
+                                break;
+                            }
+
+                            if (current != null && current.has("offline") && previous.has("offline")) {
+                                boolean wasOffline = previous.optBoolean("offline", true);
+                                boolean isOffline = current.optBoolean("offline", true);
+                                if (wasOffline != isOffline) {
+                                    event = isOffline
+                                        ? "A miner status changed to offline in the latest pool snapshot."
+                                        : "A miner has returned online in the latest pool snapshot.";
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    previousMinerSnapshot = snapshot;
+                    if (!event.isEmpty()) {
+                        jettLatestEvent = event;
+                        if (jettEventText != null && jettEventCard != null) {
+                            jettEventText.setText(event);
+                            jettEventCard.setVisibility(View.VISIBLE);
+                        }
+                    }
+
                     onlineMiners = on;
                     offlineMiners = off;
                     minerRecords = snapshot;

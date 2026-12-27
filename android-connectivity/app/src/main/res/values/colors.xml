@@ -1,0 +1,10 @@
+<resources>
+    <color name="midnight_black">#050709</color>
+    <color name="midnight_surface">#111519</color>
+    <color name="midnight_elevated">#171D22</color>
+    <color name="midnight_silver">#EBF0F4</color>
+    <color name="midnight_muted">#8B97A1</color>
+    <color name="midnight_cyan">#41D3EB</color>
+    <color name="midnight_mint">#6FE1B8</color>
+    <color name="midnight_champagne">#D3B885</color>
+</resources>

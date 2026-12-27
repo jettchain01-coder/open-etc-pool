@@ -6,7 +6,7 @@
     <application
         android:allowBackup="false"
         android:label="MIDNIGHT"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.Midnight">
         <activity
             android:name=".MainActivity"
             android:exported="true">
