@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     private static final int MINT = Color.rgb(111, 225, 184);
     private static final int GOLD = Color.rgb(211, 184, 133);
     private static final String API = "https://midnightetc.pages.dev/api/";
-    private static final String[] NAV_KEYS = {"HOME", "MINING", "NETWORK", "WALLET", "JETT"};
+    private static final String[] NAV_KEYS = {"HOME", "MINING", "BLOCKS", "NETWORK", "WALLET", "JETT"};
     private static final long POLL_MS = 15000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -61,6 +61,14 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean statsBusy = new AtomicBoolean(false);
     private final AtomicBoolean minersBusy = new AtomicBoolean(false);
     private final AtomicBoolean blocksBusy = new AtomicBoolean(false);
+
+    private volatile JSONObject minerRecords = new JSONObject();
+    private volatile JSONArray candidateRecords;
+    private volatile JSONArray immatureRecords;
+    private volatile JSONArray maturedRecords;
+    private volatile int blockCandidateCount = -1;
+    private volatile int blockImmatureCount = -1;
+    private volatile int blockMaturedCount = -1;
 
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -168,8 +176,8 @@ public final class MainActivity extends Activity {
         nav.setPadding(dp(5), dp(8), dp(5), dp(8));
         nav.setBackground(round(PANEL, 18));
         String[][] items = {
-                {"HOME", "⌂"}, {"MINING", "◈"}, {"NETWORK", "◎"},
-                {"WALLET", "◇"}, {"JETT", "✳"}
+                {"HOME", "⌂"}, {"MINING", "◈"}, {"BLOCKS", "▦"},
+                {"NETWORK", "◎"}, {"WALLET", "◇"}, {"JETT", "✳"}
         };
         for (String[] item : items) {
             final String key = item[0];
@@ -201,6 +209,7 @@ public final class MainActivity extends Activity {
         pageBody.removeAllViews();
         switch (activePage) {
             case "MINING": renderMining(); break;
+            case "BLOCKS": renderBlocks(); break;
             case "NETWORK": renderNetwork(); break;
             case "WALLET": renderWallet(); break;
             case "JETT": renderJett(); break;
@@ -281,32 +290,176 @@ public final class MainActivity extends Activity {
     }
 
     private void renderMining() {
-        pageTitle("MINING OPERATIONS", "Pool-wide worker telemetry and share activity.");
+        pageTitle("MINING OPERATIONS", "Live worker records reported by the MIDNIGHT pool.");
+
         LinearLayout hero = card();
         hero.addView(text("POOL HASHRATE", MUTED, 9));
         TextView rate = text(formatHashrate(currentHashrate), WHITE, 28);
         rate.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         rate.setPadding(0, dp(7), 0, dp(3));
         hero.addView(rate);
-        hero.addView(text(currentMiners >= 0 ? currentMiners + " registered / online pool miners" : "Miner count awaiting verified data", MUTED, 11));
+        hero.addView(text(currentMiners >= 0
+                ? currentMiners + " registered pool miners"
+                : "Miner count awaiting verified data", MUTED, 11));
         add(hero);
 
         section("WORKER HEALTH");
         LinearLayout row = horizontal();
-        row.addView(metricCard(onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—", "ONLINE", MINT), weighted());
-        row.addView(metricCard(offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—", "OFFLINE", GOLD), weighted());
+        row.addView(metricCard(onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—",
+                "ONLINE", MINT), weighted());
+        row.addView(metricCard(offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—",
+                "OFFLINE", GOLD), weighted());
         add(row);
-        LinearLayout details = card();
-        details.addView(text("WHAT THESE NUMBERS MEAN", CYAN, 9));
-        details.addView(spacedText("Pool hashrate is aggregated across connected pool miners. Individual device hashrate and share acceptance require worker-level records; this screen will not infer them from pool totals.", WHITE));
-        details.addView(spacedText("Worker-level list and accepted / stale / invalid share breakdown are the next data integration layer.", MUTED));
-        add(details);
-        section("DEVICE INTEGRATION");
-        LinearLayout device = card();
-        device.addView(text("LOCAL DEVICE STATUS", WHITE, 12));
-        device.addView(spacedText("Android connectivity diagnostics are available in this app foundation. Native miner-service controls and per-device thermal telemetry are not yet connected.", MUTED));
-        add(device);
+
+        section("INDIVIDUAL MINERS");
+        JSONObject records = minerRecords;
+        if (!hasMiners) {
+            LinearLayout waiting = card();
+            waiting.addView(text("WAITING FOR WORKER FEED", WHITE, 12));
+            waiting.addView(spacedText("Individual worker records have not yet been received.", MUTED));
+            add(waiting);
+        } else if (records.length() == 0) {
+            LinearLayout empty = card();
+            empty.addView(text("NO WORKER RECORDS", WHITE, 12));
+            empty.addView(spacedText("The API returned a valid miner feed with no worker entries.", MUTED));
+            add(empty);
+        } else {
+            java.util.Iterator<String> keys = records.keys();
+            while (keys.hasNext()) {
+                String wallet = keys.next();
+                JSONObject miner = records.optJSONObject(wallet);
+                if (miner == null) continue;
+
+                boolean offline = miner.optBoolean("offline", true);
+                double workerRate = miner.optDouble("hr", Double.NaN);
+                long heartbeat = miner.optLong("lastBeat", 0L);
+
+                LinearLayout item = card();
+                LinearLayout heading = horizontal();
+                TextView identity = text(shortWallet(wallet), WHITE, 12);
+                identity.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                heading.addView(identity, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                TextView state = text(offline ? "● OFFLINE" : "● ONLINE",
+                        offline ? GOLD : MINT, 9);
+                state.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                heading.addView(state);
+                item.addView(heading);
+
+                TextView hash = text(formatHashrate(workerRate), CYAN, 22);
+                hash.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                hash.setPadding(0, dp(10), 0, dp(2));
+                item.addView(hash);
+                item.addView(text("REPORTED WORKER HASHRATE", MUTED, 8));
+
+                item.addView(spacedText(heartbeat > 0
+                        ? formatHeartbeat(heartbeat)
+                        : "LAST SEEN  /  NOT REPORTED", MUTED));
+                add(item);
+            }
+        }
+
+        LinearLayout note = card();
+        note.addView(text("TELEMETRY INTEGRITY", CYAN, 9));
+        note.addView(spacedText(
+                "Worker rates and online states are displayed exactly from the pool miner feed. "
+                + "A zero reported rate is not replaced with an estimate from pool-wide hashrate.",
+                MUTED));
+        add(note);
         addRefreshButton();
+    }
+
+    private void renderBlocks() {
+        pageTitle("BLOCK LEDGER", "Observed block lifecycle records from the MIDNIGHT API.");
+
+        LinearLayout summary = horizontal();
+        summary.addView(metricCard(blockCandidateCount >= 0
+                ? String.valueOf(blockCandidateCount) : "—", "CANDIDATES", CYAN), weighted());
+        summary.addView(metricCard(blockImmatureCount >= 0
+                ? String.valueOf(blockImmatureCount) : "—", "IMMATURE", GOLD), weighted());
+        summary.addView(metricCard(blockMaturedCount >= 0
+                ? String.valueOf(blockMaturedCount) : "—", "MATURED", MINT), weighted());
+        add(summary);
+
+        renderBlockGroup("CANDIDATE BLOCKS", candidateRecords, blockCandidateCount, CYAN);
+        renderBlockGroup("IMMATURE BLOCKS", immatureRecords, blockImmatureCount, GOLD);
+        renderBlockGroup("MATURED BLOCKS", maturedRecords, blockMaturedCount, MINT);
+
+        LinearLayout integrity = card();
+        integrity.addView(text("BLOCK & PAYOUT INTEGRITY", GOLD, 9));
+        integrity.addView(spacedText(
+                "A candidate is not proof of canonical acceptance. An immature block is not matured. "
+                + "A matured block is not a wallet payout. Payouts require a separate verified payment record.",
+                MUTED));
+        add(integrity);
+        addRefreshButton();
+    }
+
+    private void renderBlockGroup(String heading, JSONArray records, int count, int accent) {
+        section(heading);
+        if (records == null || records.length() == 0) {
+            LinearLayout empty = card();
+            empty.addView(text(count == 0 ? "NO RECORDED BLOCKS" : "BLOCK DETAILS UNAVAILABLE",
+                    WHITE, 12));
+            empty.addView(spacedText(count == 0
+                    ? "The API currently reports zero records in this lifecycle stage."
+                    : "The API reports " + count + " records, but has not supplied their details.",
+                    MUTED));
+            add(empty);
+            return;
+        }
+
+        int limit = Math.min(records.length(), 30);
+        for (int i = 0; i < limit; i++) {
+            Object value = records.opt(i);
+            LinearLayout item = card();
+            item.addView(text(heading + "  /  RECORD " + (i + 1), accent, 9));
+            if (value instanceof JSONObject) {
+                JSONObject record = (JSONObject) value;
+                java.util.Iterator<String> fields = record.keys();
+                int shown = 0;
+                while (fields.hasNext() && shown < 10) {
+                    String key = fields.next();
+                    Object field = record.opt(key);
+                    if (field == null || field == JSONObject.NULL
+                            || field instanceof JSONObject || field instanceof JSONArray) {
+                        continue;
+                    }
+                    String display = String.valueOf(field);
+                    if (display.length() > 100) {
+                        display = display.substring(0, 48) + "…"
+                                + display.substring(display.length() - 12);
+                    }
+                    addPair(item, key.replace('_', ' ').toUpperCase(Locale.US), display);
+                    shown++;
+                }
+                if (shown == 0) {
+                    item.addView(spacedText("Record received; no scalar fields supplied.", MUTED));
+                }
+            } else {
+                item.addView(spacedText(String.valueOf(value), WHITE));
+            }
+            add(item);
+        }
+        if (records.length() > limit) {
+            LinearLayout more = card();
+            more.addView(text((records.length() - limit) + " MORE RECORDS NOT DISPLAYED",
+                    MUTED, 10));
+            add(more);
+        }
+    }
+
+    private String shortWallet(String wallet) {
+        if (wallet == null || wallet.length() <= 18) return wallet == null ? "Unknown worker" : wallet;
+        return wallet.substring(0, 10) + "…" + wallet.substring(wallet.length() - 8);
+    }
+
+    private String formatHeartbeat(long value) {
+        long millis = value > 1000000000000L ? value : value * 1000L;
+        long age = Math.max(0L, (System.currentTimeMillis() - millis) / 1000L);
+        String ago = age < 60 ? age + "s ago"
+                : (age < 3600 ? (age / 60) + "m ago" : (age / 3600) + "h ago");
+        return "LAST SEEN  /  " + time(millis) + "  ·  " + ago;
     }
 
     private void renderNetwork() {
@@ -632,20 +785,25 @@ public final class MainActivity extends Activity {
                 JSONObject root = new JSONObject(read(c.getInputStream()));
                 JSONObject miners = root.optJSONObject("miners");
                 if (miners == null) throw new IOException("Miner list unavailable");
+
                 int online = 0;
                 int offline = 0;
                 java.util.Iterator<String> keys = miners.keys();
                 while (keys.hasNext()) {
                     JSONObject miner = miners.optJSONObject(keys.next());
                     if (miner == null) continue;
-                    if (miner.optBoolean("offline", true)) offline++; else online++;
+                    if (miner.optBoolean("offline", true)) offline++;
+                    else online++;
                 }
+
                 final int on = online;
                 final int off = offline;
+                final JSONObject snapshot = miners;
                 runOnUiThread(() -> {
                     if (!alive) return;
                     onlineMiners = on;
                     offlineMiners = off;
+                    minerRecords = snapshot;
                     hasMiners = true;
                     updateMetrics();
                 });
@@ -664,10 +822,29 @@ public final class MainActivity extends Activity {
             try {
                 c = open("blocks");
                 JSONObject root = new JSONObject(read(c.getInputStream()));
-                if (!root.has("matured") && !root.has("immature") && !root.has("candidates"))
+                if (!root.has("matured") && !root.has("immature")
+                        && !root.has("candidates")) {
                     throw new IOException("Block records unavailable");
+                }
+
+                final JSONArray candidates = root.optJSONArray("candidates");
+                final JSONArray immature = root.optJSONArray("immature");
+                final JSONArray matured = root.optJSONArray("matured");
+                final int candidateCount = root.optInt("candidatesTotal",
+                        candidates == null ? 0 : candidates.length());
+                final int immatureCount = root.optInt("immatureTotal",
+                        immature == null ? 0 : immature.length());
+                final int maturedCount = root.optInt("maturedTotal",
+                        matured == null ? 0 : matured.length());
+
                 runOnUiThread(() -> {
                     if (!alive) return;
+                    candidateRecords = candidates;
+                    immatureRecords = immature;
+                    maturedRecords = matured;
+                    blockCandidateCount = candidateCount;
+                    blockImmatureCount = immatureCount;
+                    blockMaturedCount = maturedCount;
                     hasBlocks = true;
                     updateMetrics();
                 });
