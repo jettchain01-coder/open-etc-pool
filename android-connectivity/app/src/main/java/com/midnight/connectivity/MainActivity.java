@@ -138,8 +138,14 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BLACK);
         getWindow().getDecorView().setSystemUiVisibility(0);
         connectivity = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        buildShell();
-        renderPage();
+        boolean onboardingComplete = getSharedPreferences("midnight_onboarding", MODE_PRIVATE)
+                .getBoolean("complete", false);
+        if (onboardingComplete) {
+            buildShell();
+            renderPage();
+        } else {
+            renderWelcome();
+        }
         registerNetworkMonitor();
         fetchStats();
         fetchMiners();
@@ -152,6 +158,94 @@ public final class MainActivity extends Activity {
             }, 700L);
         }
         handler.postDelayed(poll, POLL_MS);
+    }
+
+    private void renderWelcome() {
+        appRoot = new LinearLayout(this);
+        appRoot.setOrientation(LinearLayout.VERTICAL);
+        appRoot.setGravity(Gravity.CENTER);
+        appRoot.setPadding(dp(28), dp(30), dp(28), dp(30));
+        appRoot.setBackgroundColor(BLACK);
+
+        LinearLayout identity = new LinearLayout(this);
+        identity.setOrientation(LinearLayout.VERTICAL);
+        identity.setGravity(Gravity.CENTER);
+
+        TextView emblem = text("M", WHITE, 54);
+        emblem.setGravity(Gravity.CENTER);
+        emblem.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        emblem.setBackground(round(PANEL_ALT, 30, CYAN));
+        LinearLayout.LayoutParams emblemSize = new LinearLayout.LayoutParams(dp(104), dp(104));
+        emblemSize.bottomMargin = dp(26);
+        identity.addView(emblem, emblemSize);
+
+        TextView brand = text("MIDNIGHT", WHITE, 29);
+        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        brand.setLetterSpacing(0.20f);
+        brand.setGravity(Gravity.CENTER);
+        identity.addView(brand);
+
+        TextView descriptor = text("ETHEREUM CLASSIC  /  MAINNET INTELLIGENCE", CYAN, 10);
+        descriptor.setLetterSpacing(0.12f);
+        descriptor.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams descriptorParams = new LinearLayout.LayoutParams(-1, -2);
+        descriptorParams.topMargin = dp(12);
+        identity.addView(descriptor, descriptorParams);
+
+        TextView statement = text("ENGINEERED FOR THE NETWORK.", WHITE, 17);
+        statement.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statement.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams statementParams = new LinearLayout.LayoutParams(-1, -2);
+        statementParams.topMargin = dp(38);
+        identity.addView(statement, statementParams);
+
+        TextView detail = text("Mining intelligence, network telemetry and account visibility — connected to the Ethereum Classic Mainnet.", MUTED, 13);
+        detail.setGravity(Gravity.CENTER);
+        detail.setLineSpacing(dp(5), 1f);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = dp(13);
+        identity.addView(detail, detailParams);
+
+        appRoot.addView(identity, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        Button connect = new Button(this);
+        connect.setText("CONNECT MINING ACCOUNT");
+        connect.setTextColor(BLACK);
+        connect.setTextSize(12);
+        connect.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        connect.setAllCaps(true);
+        connect.setBackground(round(CYAN, 14, CYAN));
+        connect.setOnClickListener(v -> enterApp(true));
+        appRoot.addView(connect, new LinearLayout.LayoutParams(-1, dp(54)));
+
+        Button guest = new Button(this);
+        guest.setText("EXPLORE AS GUEST");
+        guest.setTextColor(WHITE);
+        guest.setTextSize(12);
+        guest.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        guest.setAllCaps(true);
+        guest.setBackground(round(PANEL_ALT, 14, Color.rgb(65, 77, 86)));
+        LinearLayout.LayoutParams guestParams = new LinearLayout.LayoutParams(-1, dp(54));
+        guestParams.topMargin = dp(10);
+        appRoot.addView(guest, guestParams);
+        guest.setOnClickListener(v -> enterApp(false));
+
+        TextView footer = text("INDEPENDENT MINERS  ·  VERIFIED MAINNET DATA", MUTED, 8);
+        footer.setGravity(Gravity.CENTER);
+        footer.setLetterSpacing(0.08f);
+        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(-1, -2);
+        footerParams.topMargin = dp(24);
+        appRoot.addView(footer, footerParams);
+
+        setContentView(appRoot);
+    }
+
+    private void enterApp(boolean connectAccount) {
+        getSharedPreferences("midnight_onboarding", MODE_PRIVATE)
+                .edit().putBoolean("complete", true).apply();
+        activePage = connectAccount ? "WALLET" : "HOME";
+        buildShell();
+        renderPage();
     }
 
     private void buildShell() {
