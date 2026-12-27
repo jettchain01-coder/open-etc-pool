@@ -88,6 +88,7 @@ public final class MainActivity extends Activity {
     private LinearLayout navigationBar;
     private TextView feedBadge;
     private TextView poolHashrate;
+    private TextView homeFeedState;
     private TextView minersOnline;
     private TextView maturedBlocks;
     private TextView immatureBlocks;
@@ -383,60 +384,115 @@ public final class MainActivity extends Activity {
     }
 
     private void renderHome() {
-        pageTitle("COMMAND CENTRE", "A live operational view of the MIDNIGHT pool.");
+        pageTitle("NETWORK OVERVIEW", "Ethereum Classic  /  MIDNIGHT Mainnet");
+
         LinearLayout hero = card();
-        TextView eyebrow = text("POOL TELEMETRY  /  MAINNET", CYAN, 9);
-        eyebrow.setLetterSpacing(0.1f);
+        hero.setPadding(dp(19), dp(19), dp(19), dp(19));
+
+        TextView eyebrow = text("MIDNIGHT  /  MAINNET TELEMETRY", CYAN, 9);
+        eyebrow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        eyebrow.setLetterSpacing(0.13f);
         hero.addView(eyebrow);
-        poolHashrate = text(formatHashrate(currentHashrate), WHITE, 31);
+
+        TextView heroTitle = text("POOL HASHRATE", MUTED, 9);
+        heroTitle.setPadding(0, dp(23), 0, 0);
+        heroTitle.setLetterSpacing(0.13f);
+        hero.addView(heroTitle);
+
+        poolHashrate = text(formatHashrate(currentHashrate), WHITE, 36);
         poolHashrate.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        poolHashrate.setPadding(0, dp(10), 0, 0);
+        poolHashrate.setPadding(0, dp(3), 0, dp(2));
         hero.addView(poolHashrate);
-        TextView unit = text("POOL HASHRATE", MUTED, 9);
-        unit.setLetterSpacing(0.12f);
-        hero.addView(unit);
-        TextView note = text("Observed from the public MIDNIGHT API. This is pool-wide, not a device-only measurement.", MUTED, 11);
-        note.setPadding(0, dp(10), 0, 0);
-        hero.addView(note);
+
+        homeFeedState = text(
+                hasStats ? "●  VERIFIED POOL SNAPSHOT" : "●  AWAITING VERIFIED SNAPSHOT",
+                hasStats ? MINT : GOLD, 9);
+        homeFeedState.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        homeFeedState.setPadding(0, dp(8), 0, 0);
+        hero.addView(homeFeedState);
+
+        TextView heroNote = text(
+                "Aggregate pool measurement. Individual worker performance is reported separately.",
+                MUTED, 11);
+        heroNote.setPadding(0, dp(12), 0, 0);
+        hero.addView(heroNote);
         add(hero);
 
-        section("LIVE OPERATIONS");
+        section("OPERATIONAL INTELLIGENCE");
+
         LinearLayout row1 = horizontal();
-        row1.addView(metricCard("—", "MINERS ONLINE", CYAN), weighted());
-        row1.addView(metricCard("—", "MATURED BLOCKS", MINT), weighted());
+        row1.addView(metricCard(
+                currentMiners >= 0 ? String.valueOf(currentMiners) : "—",
+                "REGISTERED MINERS", CYAN), weighted());
+        row1.addView(metricCard(
+                currentMatured >= 0 ? String.valueOf(currentMatured) : "—",
+                "MATURED BLOCKS", MINT), weighted());
         add(row1);
+
         LinearLayout row2 = horizontal();
-        row2.addView(metricCard("—", "IMMATURE BLOCKS", GOLD), weighted());
-        row2.addView(metricCard("—", "CANDIDATES", CYAN), weighted());
+        row2.addView(metricCard(
+                currentImmature >= 0 ? String.valueOf(currentImmature) : "—",
+                "IMMATURE BLOCKS", GOLD), weighted());
+        row2.addView(metricCard(
+                currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—",
+                "CANDIDATES", CYAN), weighted());
         add(row2);
+
         minersOnline = metricNumber(row1, 0);
         maturedBlocks = metricNumber(row1, 1);
         immatureBlocks = metricNumber(row2, 0);
         candidates = metricNumber(row2, 1);
 
-        section("NETWORK PULSE");
+        section("NETWORK INTELLIGENCE");
+
         LinearLayout network = card();
-        networkHeight = text("HEIGHT  /  " + (currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE"), WHITE, 13);
+        TextView networkLabel = text("ETC MAINNET  /  NODE OBSERVATION", CYAN, 9);
+        networkLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        networkLabel.setLetterSpacing(0.09f);
+        network.addView(networkLabel);
+
+        networkHeight = text(
+                currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE",
+                WHITE, 25);
         networkHeight.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        networkHeight.setPadding(0, dp(12), 0, dp(2));
         network.addView(networkHeight);
-        networkDifficulty = text("DIFFICULTY  /  " + currentDifficulty, MUTED, 11);
-        networkDifficulty.setPadding(0, dp(8), 0, 0);
+
+        TextView heightLabel = text("LATEST REPORTED BLOCK HEIGHT", MUTED, 8);
+        heightLabel.setLetterSpacing(0.10f);
+        network.addView(heightLabel);
+
+        networkDifficulty = text("DIFFICULTY  /  " + currentDifficulty, WHITE, 11);
+        networkDifficulty.setPadding(0, dp(15), 0, 0);
         network.addView(networkDifficulty);
-        networkSummary = text("Waiting for a verified network snapshot.", MUTED, 11);
+
+        networkSummary = text(
+                "Waiting for a verified network snapshot.", MUTED, 10);
         networkSummary.setPadding(0, dp(10), 0, 0);
         network.addView(networkSummary);
         add(network);
 
-        section("OPERATIONAL STATUS");
+        section("SYSTEM OBSERVATIONS");
+
         LinearLayout status = card();
-        minerSummary = text("Miner telemetry is loading.", WHITE, 12);
+
+        TextView statusLabel = text("POOL OPERATIONS", CYAN, 9);
+        statusLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statusLabel.setLetterSpacing(0.10f);
+        status.addView(statusLabel);
+
+        minerSummary = text("Miner telemetry is loading.", WHITE, 11);
+        minerSummary.setPadding(0, dp(12), 0, 0);
         status.addView(minerSummary);
+
         blockSummary = text("Block lifecycle data is loading.", MUTED, 11);
-        blockSummary.setPadding(0, dp(8), 0, 0);
+        blockSummary.setPadding(0, dp(9), 0, 0);
         status.addView(blockSummary);
-        lastUpdated = text("LAST UPDATE  /  WAITING", MUTED, 9);
-        lastUpdated.setPadding(0, dp(12), 0, 0);
+
+        lastUpdated = text("LAST VERIFIED UPDATE  /  WAITING", MUTED, 9);
+        lastUpdated.setPadding(0, dp(15), 0, 0);
         status.addView(lastUpdated);
+
         add(status);
         addRefreshButton();
         updateMetrics();
@@ -935,6 +991,10 @@ public final class MainActivity extends Activity {
     private void updateMetrics() {
         updateHeader();
         if (poolHashrate != null) poolHashrate.setText(formatHashrate(currentHashrate));
+        if (homeFeedState != null) {
+            homeFeedState.setText(hasStats ? "●  VERIFIED POOL SNAPSHOT" : "●  AWAITING VERIFIED SNAPSHOT");
+            homeFeedState.setTextColor(hasStats ? MINT : GOLD);
+        }
         if (minersOnline != null) minersOnline.setText(currentMiners >= 0 ? String.valueOf(currentMiners) : "—");
         if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
         if (immatureBlocks != null) immatureBlocks.setText(currentImmature >= 0 ? String.valueOf(currentImmature) : "—");
