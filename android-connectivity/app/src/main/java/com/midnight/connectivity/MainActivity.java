@@ -2,6 +2,7 @@ package com.midnight.connectivity;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -13,8 +14,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -61,6 +66,12 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean statsBusy = new AtomicBoolean(false);
     private final AtomicBoolean minersBusy = new AtomicBoolean(false);
     private final AtomicBoolean blocksBusy = new AtomicBoolean(false);
+    private final AtomicBoolean accountBusy = new AtomicBoolean(false);
+    private volatile JSONObject accountSnapshot;
+    private volatile String walletAddress = "";
+    private volatile String walletAddressDraft = "";
+    private volatile String accountStatus = "No pool account connected.";
+    private EditText walletAddressInput;
 
     private volatile JSONObject minerRecords = new JSONObject();
     private volatile JSONArray candidateRecords;
@@ -120,6 +131,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        SharedPreferences accountPrefs = getSharedPreferences("midnight_account", MODE_PRIVATE);
+        walletAddress = accountPrefs.getString("watch_address", "");
+        walletAddressDraft = walletAddress;
         getWindow().setStatusBarColor(BLACK);
         getWindow().setNavigationBarColor(BLACK);
         getWindow().getDecorView().setSystemUiVisibility(0);
@@ -130,6 +144,13 @@ public final class MainActivity extends Activity {
         fetchStats();
         fetchMiners();
         fetchBlocks();
+        if (!walletAddress.isEmpty()) {
+            accountStatus = "Saved public address restored. Refreshing pool account…";
+            walletAddressDraft = walletAddress;
+            handler.postDelayed(() -> {
+                if (alive && !walletAddress.isEmpty()) connectPoolAccount();
+            }, 700L);
+        }
         handler.postDelayed(poll, POLL_MS);
     }
 
@@ -493,31 +514,127 @@ public final class MainActivity extends Activity {
         addRefreshButton();
     }
 
+
     private void renderWallet() {
-        pageTitle("REWARDS & PAYOUTS", "A transparent view of mining value and settlement.");
-        LinearLayout hero = card();
-        hero.addView(text("POOL REWARD LEDGER", GOLD, 9));
-        TextView title = text("Wallet balance not connected", WHITE, 19);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setPadding(0, dp(9), 0, dp(5));
-        hero.addView(title);
-        hero.addView(text("Pool-wide matured block counts are available, but they are not an individual wallet balance.", MUTED, 11));
-        add(hero);
-        section("POOL BLOCK STATUS");
-        LinearLayout row = horizontal();
-        row.addView(metricCard(currentMatured >= 0 ? String.valueOf(currentMatured) : "—", "MATURED", MINT), weighted());
-        row.addView(metricCard(currentImmature >= 0 ? String.valueOf(currentImmature) : "—", "IMMATURE", GOLD), weighted());
-        add(row);
-        LinearLayout info = card();
-        info.addView(text("ACCOUNT CONNECTION REQUIRED", CYAN, 9));
-        info.addView(spacedText("To show your actual earned balance, pending rewards and payment receipts, MIDNIGHT needs your pool account wallet address. No wallet address is currently configured in this app.", WHITE));
-        info.addView(spacedText("No funds, earnings or payouts are estimated or invented on this screen.", MUTED));
-        add(info);
-        section("PAYOUT INTEGRITY");
-        LinearLayout integrity = card();
-        integrity.addView(text("ONLY VERIFIED SETTLEMENTS", WHITE, 12));
-        integrity.addView(spacedText("Future payment records will be tied to actual pool payment entries and transaction hashes. A matured block is never presented as a completed payment.", MUTED));
-        add(integrity);
+        pageTitle("ACCOUNT", "MIDNIGHT pool identity and payment records");
+        section("PUBLIC ETC ADDRESS");
+
+        LinearLayout panel = card();
+        TextView explanation = text(
+            "Enter your public ETC address. This connects to your pool account only; never enter a recovery phrase or private key here.",
+            Color.WHITE, 13);
+        panel.addView(explanation);
+
+        walletAddressInput = new EditText(this);
+        walletAddressInput.setSingleLine(true);
+        walletAddressInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        walletAddressInput.setHint("0x followed by 40 hexadecimal characters");
+        walletAddressInput.setText(walletAddressDraft);
+        walletAddressInput.setTextColor(Color.WHITE);
+        walletAddressInput.setHintTextColor(Color.GRAY);
+        panel.addView(walletAddressInput);
+
+        Button connect = new Button(this);
+        connect.setText("CONNECT POOL ACCOUNT");
+        connect.setOnClickListener(v -> {
+            walletAddressDraft = walletAddressInput.getText().toString().trim();
+            connectPoolAccount();
+        });
+        panel.addView(connect);
+
+        Button clear = new Button(this);
+        clear.setText("DISCONNECT ACCOUNT");
+        clear.setOnClickListener(v -> {
+            getSharedPreferences("midnight_account", MODE_PRIVATE)
+                .edit().remove("watch_address").apply();
+            walletAddress = "";
+            walletAddressDraft = "";
+            accountSnapshot = null;
+            accountStatus = "No pool account connected.";
+            renderPage();
+        });
+        panel.addView(clear);
+        add(panel);
+
+        section("ACCOUNT STATUS");
+        add(text(accountStatus, Color.WHITE, 14));
+
+        if (accountBusy.get()) {
+            add(text("Retrieving account records…", Color.CYAN, 13));
+        }
+
+        JSONObject data = accountSnapshot;
+        if (data == null) return;
+
+        section("POOL ACCOUNT RECORDS");
+        add(text("Address: " + walletAddress, Color.WHITE, 12));
+        add(text("Recorded payments: " +
+            data.optString("paymentsTotal", "Unavailable"), Color.WHITE, 14));
+        add(text("Current round shares: " +
+            data.optString("roundShares", "Unavailable"), Color.WHITE, 14));
+
+        section("RECENT PAYMENT ENTRIES");
+        JSONArray payments = data.optJSONArray("payments");
+        if (payments == null || payments.length() == 0) {
+            add(text("No account-specific payment entries returned.", Color.GRAY, 13));
+            return;
+        }
+
+        int limit = Math.min(payments.length(), 5);
+        for (int i = 0; i < limit; i++) {
+            JSONObject payment = payments.optJSONObject(i);
+            if (payment == null) continue;
+
+            LinearLayout entry = card();
+            entry.addView(text("Transaction: " +
+                payment.optString("tx", "Unavailable"), Color.WHITE, 12));
+            entry.addView(text("Recorded amount (raw pool units): " +
+                payment.optString("amount", "Unavailable"), Color.WHITE, 13));
+            entry.addView(text("Timestamp: " +
+                payment.optString("timestamp", "Unavailable"), Color.GRAY, 11));
+            add(entry);
+        }
+    }
+
+    private void connectPoolAccount() {
+        final String address = walletAddressDraft.trim();
+
+        if (!address.matches("(?i)^0x[0-9a-f]{40}$")) {
+            accountSnapshot = null;
+            accountStatus = "Invalid address. Enter a 42-character ETC public address.";
+            renderPage();
+            return;
+        }
+
+        if (!accountBusy.compareAndSet(false, true)) return;
+
+        accountSnapshot = null;
+        accountStatus = "Looking up pool account…";
+        renderPage();
+
+        io.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = open("accounts/" + address);
+                JSONObject result = new JSONObject(read(connection.getInputStream()));
+
+                accountSnapshot = result;
+                walletAddress = address;
+                walletAddressDraft = address;
+                getSharedPreferences("midnight_account", MODE_PRIVATE)
+                    .edit().putString("watch_address", address).apply();
+                accountStatus = "Pool account records retrieved successfully.";
+            } catch (Exception e) {
+                accountStatus = "Account lookup failed: " +
+                    (e.getMessage() == null ? "unknown error" : e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
+                accountBusy.set(false);
+                runOnUiThread(() -> {
+                    if ("WALLET".equals(activePage)) renderPage();
+                });
+            }
+        });
     }
 
     private void renderJett() {
