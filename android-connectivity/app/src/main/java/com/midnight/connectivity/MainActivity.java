@@ -601,40 +601,49 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void renderHome() {
-        pageTitle("NETWORK OVERVIEW", "Ethereum Classic  /  MIDNIGHT Mainnet");
+        pageTitle("NETWORK OVERVIEW",
+                "Ethereum Classic  /  MIDNIGHT Mainnet");
 
+        // Compact network performance hero.
         LinearLayout hero = card();
-        hero.setPadding(dp(19), dp(19), dp(19), dp(19));
+        hero.setPadding(dp(16), dp(16), dp(16), dp(15));
+        hero.setBackground(round(
+                Color.rgb(10, 14, 17), 15, Color.rgb(43, 57, 63)));
 
-        TextView eyebrow = text("MIDNIGHT  /  MAINNET TELEMETRY", CYAN, 9);
+        TextView eyebrow = text(
+                "MIDNIGHT  /  MAINNET TELEMETRY", CYAN, 8);
         eyebrow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        eyebrow.setLetterSpacing(0.13f);
+        eyebrow.setLetterSpacing(0.11f);
         hero.addView(eyebrow);
 
-        TextView heroTitle = text("POOL HASHRATE", MUTED, 9);
-        heroTitle.setPadding(0, dp(23), 0, 0);
-        heroTitle.setLetterSpacing(0.13f);
+        TextView heroTitle = text(
+                "POOL HASHRATE", MUTED, 8);
+        heroTitle.setLetterSpacing(0.11f);
+        heroTitle.setPadding(0, dp(17), 0, 0);
         hero.addView(heroTitle);
 
-        poolHashrate = text(formatHashrate(currentHashrate), WHITE, 36);
+        poolHashrate = text(
+                formatHashrate(currentHashrate), WHITE, 30);
         poolHashrate.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        poolHashrate.setPadding(0, dp(3), 0, dp(2));
+        poolHashrate.setPadding(0, dp(2), 0, 0);
         hero.addView(poolHashrate);
 
         homeFeedState = text(
-                hasStats ? "●  VERIFIED POOL SNAPSHOT" : "●  AWAITING VERIFIED SNAPSHOT",
-                hasStats ? MINT : GOLD, 9);
+                hasStats ? "●  VERIFIED POOL SNAPSHOT"
+                        : "●  AWAITING VERIFIED SNAPSHOT",
+                hasStats ? MINT : GOLD, 8);
         homeFeedState.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        homeFeedState.setPadding(0, dp(8), 0, 0);
+        homeFeedState.setPadding(0, dp(7), 0, 0);
         hero.addView(homeFeedState);
 
         TextView heroNote = text(
-                "Aggregate pool measurement. Individual worker performance is reported separately.",
-                MUTED, 11);
-        heroNote.setPadding(0, dp(12), 0, 0);
+                "Aggregate pool measurement. Individual worker performance is separate.",
+                MUTED, 10);
+        heroNote.setPadding(0, dp(9), 0, 0);
         hero.addView(heroNote);
         add(hero);
 
+        // Operational metrics.
         section("OPERATIONAL INTELLIGENCE");
 
         LinearLayout row1 = horizontal();
@@ -660,57 +669,102 @@ public final class MainActivity extends FragmentActivity {
         immatureBlocks = metricNumber(row2, 0);
         candidates = metricNumber(row2, 1);
 
+        // Mainnet network pulse.
         section("NETWORK INTELLIGENCE");
 
         LinearLayout network = card();
-        TextView networkLabel = text("ETC MAINNET  /  NODE OBSERVATION", CYAN, 9);
+
+        TextView networkLabel = text(
+                "ETC MAINNET  /  NODE OBSERVATION", CYAN, 8);
         networkLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         networkLabel.setLetterSpacing(0.09f);
         network.addView(networkLabel);
 
         networkHeight = text(
                 currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE",
-                WHITE, 25);
+                WHITE, 24);
         networkHeight.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        networkHeight.setPadding(0, dp(12), 0, dp(2));
+        networkHeight.setPadding(0, dp(10), 0, dp(2));
         network.addView(networkHeight);
 
-        TextView heightLabel = text("LATEST REPORTED BLOCK HEIGHT", MUTED, 8);
-        heightLabel.setLetterSpacing(0.10f);
+        TextView heightLabel = text(
+                "LATEST REPORTED BLOCK HEIGHT", MUTED, 8);
+        heightLabel.setLetterSpacing(0.09f);
         network.addView(heightLabel);
 
-        networkDifficulty = text("DIFFICULTY  /  " + currentDifficulty, WHITE, 11);
-        networkDifficulty.setPadding(0, dp(15), 0, 0);
+        networkDifficulty = text(
+                "DIFFICULTY  /  " + currentDifficulty, WHITE, 10);
+        networkDifficulty.setPadding(0, dp(12), 0, 0);
         network.addView(networkDifficulty);
 
         networkSummary = text(
                 "Waiting for a verified network snapshot.", MUTED, 10);
-        networkSummary.setPadding(0, dp(10), 0, 0);
+        networkSummary.setPadding(0, dp(8), 0, 0);
         network.addView(networkSummary);
         add(network);
 
+        // Pool and block lifecycle observations.
         section("SYSTEM OBSERVATIONS");
 
         LinearLayout status = card();
 
-        TextView statusLabel = text("POOL OPERATIONS", CYAN, 9);
+        TextView statusLabel = text("POOL OPERATIONS", CYAN, 8);
         statusLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         statusLabel.setLetterSpacing(0.10f);
         status.addView(statusLabel);
 
-        minerSummary = text("Miner telemetry is loading.", WHITE, 11);
-        minerSummary.setPadding(0, dp(12), 0, 0);
+        minerSummary = text(
+                "Miner telemetry is loading.", WHITE, 10);
+        minerSummary.setPadding(0, dp(10), 0, dp(8));
         status.addView(minerSummary);
 
-        blockSummary = text("Block lifecycle data is loading.", MUTED, 11);
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(39, 47, 53));
+        status.addView(divider,
+                new LinearLayout.LayoutParams(-1, dp(1)));
+
+        blockSummary = text(
+                "Block lifecycle data is loading.", MUTED, 10);
         blockSummary.setPadding(0, dp(9), 0, 0);
         status.addView(blockSummary);
 
-        lastUpdated = text("LAST VERIFIED UPDATE  /  WAITING", MUTED, 9);
-        lastUpdated.setPadding(0, dp(15), 0, 0);
+        lastUpdated = text(
+                "LAST UPDATE  /  WAITING", MUTED, 8);
+        lastUpdated.setPadding(0, dp(12), 0, 0);
         status.addView(lastUpdated);
-
         add(status);
+
+        // Contextual JETT intelligence.
+        section("JETT  /  INTELLIGENCE");
+
+        LinearLayout intelligence = card();
+        intelligence.setPadding(dp(14), dp(13), dp(14), dp(13));
+        intelligence.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(39, 58, 61)));
+
+        TextView jettLabel = text(
+                "INTELLIGENCE OFFICER", MINT, 8);
+        jettLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        jettLabel.setLetterSpacing(0.10f);
+        intelligence.addView(jettLabel);
+
+        jettSummary = text(buildJettInsight(), WHITE, 10);
+        jettSummary.setPadding(0, dp(8), 0, 0);
+        intelligence.addView(jettSummary);
+
+        TextView jettAction = text(
+                "OPEN JETT  →", CYAN, 8);
+        jettAction.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        jettAction.setPadding(0, dp(11), 0, 0);
+        intelligence.addView(jettAction);
+
+        intelligence.setOnClickListener(v -> {
+            activePage = "JETT";
+            renderPage();
+        });
+        intelligence.setClickable(true);
+        add(intelligence);
+
         addRefreshButton();
         updateMetrics();
     }
