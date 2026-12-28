@@ -9,6 +9,7 @@ def releaseKeyPassword = System.getenv('MIDNIGHT_KEY_PASSWORD')
 
 dependencies {
     implementation 'androidx.biometric:biometric:1.1.0'
+    implementation files('libs/minerbridge.aar')
 }
 
 android {
