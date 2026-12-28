@@ -3,7 +3,10 @@ package com.midnight.connectivity;
 import androidx.fragment.app.FragmentActivity;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -12,6 +15,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -113,6 +117,30 @@ public final class MainActivity extends FragmentActivity {
     private String jettLatestEvent = "";
     private LinearLayout jettEventCard;
     private TextView jettEventText;
+
+    // Direct-edition device miner dashboard state.
+    private EditText deviceMinerWalletInput;
+    private EditText deviceMinerHostInput;
+    private EditText deviceMinerPortInput;
+    private EditText deviceMinerPasswordInput;
+    private TextView deviceMinerStateText;
+    private TextView deviceMinerRateText;
+    private TextView deviceMinerStatsText;
+    private TextView deviceMinerDetailsText;
+    private String pendingMinerWallet = "";
+    private String pendingMinerHost = "";
+    private String pendingMinerPort = "";
+    private String pendingMinerPassword = "";
+    private boolean pendingMinerPermissionStart = false;
+    private static final int DEVICE_MINER_NOTIFICATION_PERMISSION = 7302;
+
+    private final Runnable deviceMinerRefresh = new Runnable() {
+        @Override public void run() {
+            if (!alive || !sessionUnlocked || !"MINING".equals(activePage)) return;
+            refreshDeviceMinerPanel();
+            handler.postDelayed(this, 2000L);
+        }
+    };
     private boolean hasBlocks = false;
     private String activePage = "HOME";
     private String feedMessage = "CONNECTING TO VERIFIED FEED";
@@ -185,6 +213,7 @@ public final class MainActivity extends FragmentActivity {
 
     private void stopProtectedServices() {
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(deviceMinerRefresh);
         unregisterNetworkMonitor();
     }
 
@@ -547,6 +576,7 @@ public final class MainActivity extends FragmentActivity {
 
     private void renderPage() {
         if (pageBody == null) return;
+        handler.removeCallbacks(deviceMinerRefresh);
         pageBody.removeAllViews();
         switch (activePage) {
             case "MINING": renderMining(); break;
@@ -762,7 +792,271 @@ public final class MainActivity extends FragmentActivity {
                 + "A zero reported rate is not replaced with an estimate from pool-wide hashrate.",
                 MUTED));
         add(note);
+        renderDeviceMinerPanel();
         addRefreshButton();
+    }
+
+
+    private boolean isDirectEdition() {
+        return "direct".equalsIgnoreCase(BuildConfig.FLAVOR);
+    }
+
+    private void renderDeviceMinerPanel() {
+        if (!isDirectEdition()) return;
+
+        section("LOCAL DEVICE MINER");
+
+        LinearLayout panel = card();
+        panel.addView(text("NATIVE ETCHASH ENGINE", CYAN, 9));
+
+        deviceMinerStateText = text("Checking device miner…", WHITE, 13);
+        deviceMinerStateText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        deviceMinerStateText.setPadding(0, dp(9), 0, dp(4));
+        panel.addView(deviceMinerStateText);
+
+        deviceMinerRateText = text("—", MINT, 25);
+        deviceMinerRateText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        panel.addView(deviceMinerRateText);
+        panel.addView(text("DEVICE HASHRATE  /  NATIVE TELEMETRY", MUTED, 8));
+
+        deviceMinerStatsText = spacedText("Shares: awaiting native telemetry", MUTED);
+        panel.addView(deviceMinerStatsText);
+        deviceMinerDetailsText = spacedText("Worker and thermal status: awaiting native telemetry", MUTED);
+        panel.addView(deviceMinerDetailsText);
+
+        panel.addView(spacedText(
+                "This is the hashrate of this phone only. It is separate from pool-wide hashrate. "
+                + "Mining starts only after you confirm the ETC Mainnet payout address.",
+                MUTED));
+
+        deviceMinerWalletInput = new EditText(this);
+        deviceMinerWalletInput.setSingleLine(true);
+        deviceMinerWalletInput.setTextColor(WHITE);
+        deviceMinerWalletInput.setHintTextColor(MUTED);
+        deviceMinerWalletInput.setHint("ETC Mainnet payout wallet (0x…)");
+        deviceMinerWalletInput.setText(walletAddress);
+        deviceMinerWalletInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        panel.addView(deviceMinerWalletInput);
+
+        deviceMinerHostInput = new EditText(this);
+        deviceMinerHostInput.setSingleLine(true);
+        deviceMinerHostInput.setTextColor(WHITE);
+        deviceMinerHostInput.setHintTextColor(MUTED);
+        deviceMinerHostInput.setHint("Stratum host");
+        deviceMinerHostInput.setText("openport.pw");
+        panel.addView(deviceMinerHostInput);
+
+        deviceMinerPortInput = new EditText(this);
+        deviceMinerPortInput.setSingleLine(true);
+        deviceMinerPortInput.setTextColor(WHITE);
+        deviceMinerPortInput.setHintTextColor(MUTED);
+        deviceMinerPortInput.setHint("Stratum port");
+        deviceMinerPortInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        deviceMinerPortInput.setText("22212");
+        panel.addView(deviceMinerPortInput);
+
+        deviceMinerPasswordInput = new EditText(this);
+        deviceMinerPasswordInput.setSingleLine(true);
+        deviceMinerPasswordInput.setTextColor(WHITE);
+        deviceMinerPasswordInput.setHintTextColor(MUTED);
+        deviceMinerPasswordInput.setHint("Stratum password (default x)");
+        deviceMinerPasswordInput.setInputType(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        deviceMinerPasswordInput.setText("x");
+        panel.addView(deviceMinerPasswordInput);
+
+        Button start = new Button(this);
+        start.setText("CONFIRM WALLET & START DEVICE MINER");
+        start.setTextColor(CYAN);
+        start.setOnClickListener(v -> requestDeviceMinerStart());
+        panel.addView(start);
+
+        Button stop = new Button(this);
+        stop.setText("STOP DEVICE MINER");
+        stop.setTextColor(GOLD);
+        stop.setOnClickListener(v -> stopDeviceMiner());
+        panel.addView(stop);
+
+        add(panel);
+        refreshDeviceMinerPanel();
+        handler.removeCallbacks(deviceMinerRefresh);
+        handler.postDelayed(deviceMinerRefresh, 2000L);
+    }
+
+    private void refreshDeviceMinerPanel() {
+        if (!isDirectEdition() || deviceMinerStateText == null) return;
+
+        SharedPreferences prefs = getSharedPreferences(
+                "midnight_device_miner", Context.MODE_PRIVATE);
+        String serviceState = prefs.getString("state", "not_started");
+        String raw = prefs.getString("telemetry", "");
+        long updatedAt = prefs.getLong("updated_at", 0L);
+
+        JSONObject telemetry = null;
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                telemetry = new JSONObject(raw);
+            } catch (Exception ignored) {
+                telemetry = null;
+            }
+        }
+
+        String state = telemetry != null
+                ? telemetry.optString("state", serviceState)
+                : serviceState;
+        deviceMinerStateText.setText("SERVICE  /  " + state.toUpperCase(Locale.US));
+
+        if (telemetry == null) {
+            deviceMinerRateText.setText("—");
+            deviceMinerStatsText.setText(
+                    "Native telemetry has not been received yet.");
+            deviceMinerDetailsText.setText(
+                    "Service state: " + serviceState
+                    + (updatedAt > 0 ? " · Updated " + time(updatedAt) : ""));
+            return;
+        }
+
+        double rate = telemetry.optDouble("hashrate", Double.NaN);
+        long totalHashes = telemetry.optLong("totalHashes", 0L);
+        long accepted = telemetry.optLong("acceptedShares", 0L);
+        long rejected = telemetry.optLong("rejectedShares", 0L);
+        long height = telemetry.optLong("jobHeight", 0L);
+        int workers = telemetry.optInt("workers", 0);
+        int thermalLimit = telemetry.optInt("thermalLimit", 0);
+        long nativeUpdated = telemetry.optLong("lastUpdatedUnix", 0L);
+
+        deviceMinerRateText.setText(formatHashrate(rate));
+        deviceMinerStatsText.setText(
+                "Accepted: " + longNumber(accepted)
+                + "   Rejected: " + longNumber(rejected)
+                + "\nTotal hashes: " + longNumber(totalHashes));
+
+        String detail = "Workers: " + workers
+                + "   Job height: " + (height > 0 ? longNumber(height) : "—")
+                + "\nThermal safeguard: " + (thermalLimit > 0 ? "ACTIVE" : "not active");
+        if (nativeUpdated > 0) {
+            detail += "\nNative update: " + time(nativeUpdated * 1000L);
+        } else if (updatedAt > 0) {
+            detail += "\nService update: " + time(updatedAt);
+        }
+        deviceMinerDetailsText.setText(detail);
+    }
+
+    private void requestDeviceMinerStart() {
+        if (!isDirectEdition()) return;
+
+        String wallet = deviceMinerWalletInput == null
+                ? "" : deviceMinerWalletInput.getText().toString().trim();
+        String host = deviceMinerHostInput == null
+                ? "" : deviceMinerHostInput.getText().toString().trim();
+        String port = deviceMinerPortInput == null
+                ? "" : deviceMinerPortInput.getText().toString().trim();
+        String password = deviceMinerPasswordInput == null
+                ? "x" : deviceMinerPasswordInput.getText().toString();
+
+        if (!wallet.matches("(?i)^0x[0-9a-f]{40}$")) {
+            deviceMinerStateText.setText(
+                    "SETUP REQUIRED  /  Enter a valid ETC Mainnet wallet.");
+            return;
+        }
+        if (host.isEmpty() || !port.matches("[0-9]{1,5}")) {
+            deviceMinerStateText.setText("SETUP REQUIRED  /  Check Stratum host and port.");
+            return;
+        }
+        try {
+            int portNumber = Integer.parseInt(port);
+            if (portNumber < 1 || portNumber > 65535) {
+                deviceMinerStateText.setText("SETUP REQUIRED  /  Invalid Stratum port.");
+                return;
+            }
+        } catch (NumberFormatException e) {
+            deviceMinerStateText.setText("SETUP REQUIRED  /  Invalid Stratum port.");
+            return;
+        }
+
+        // The Start button is the explicit confirmation of this payout address.
+        pendingMinerWallet = wallet;
+        pendingMinerHost = host;
+        pendingMinerPort = port;
+        pendingMinerPassword = password;
+        pendingMinerPermissionStart = true;
+
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    DEVICE_MINER_NOTIFICATION_PERMISSION);
+            deviceMinerStateText.setText(
+                    "NOTIFICATION PERMISSION  /  Allow notifications before starting.");
+            return;
+        }
+        launchDeviceMiner();
+    }
+
+    private void launchDeviceMiner() {
+        if (!pendingMinerPermissionStart || !isDirectEdition()) return;
+        pendingMinerPermissionStart = false;
+
+        Intent intent = new Intent();
+        intent.setClassName(
+                getPackageName(),
+                "com.midnight.connectivity.MidnightMinerService");
+        intent.setAction("com.midnight.connectivity.action.START_MINER");
+        intent.putExtra("miner_host", pendingMinerHost);
+        intent.putExtra("miner_port", pendingMinerPort);
+        intent.putExtra("miner_wallet", pendingMinerWallet);
+        intent.putExtra("miner_password", pendingMinerPassword);
+
+        try {
+            ContextCompat.startForegroundService(this, intent);
+            if (deviceMinerStateText != null) {
+                deviceMinerStateText.setText("START REQUESTED  /  Waiting for native engine.");
+            }
+        } catch (Exception e) {
+            if (deviceMinerStateText != null) {
+                deviceMinerStateText.setText(
+                        "START FAILED  /  " + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void stopDeviceMiner() {
+        if (!isDirectEdition()) return;
+        Intent intent = new Intent();
+        intent.setClassName(
+                getPackageName(),
+                "com.midnight.connectivity.MidnightMinerService");
+        intent.setAction("com.midnight.connectivity.action.STOP_MINER");
+        try {
+            startService(intent);
+            if (deviceMinerStateText != null) {
+                deviceMinerStateText.setText("STOP REQUESTED");
+            }
+        } catch (Exception e) {
+            if (deviceMinerStateText != null) {
+                deviceMinerStateText.setText(
+                        "STOP FAILED  /  " + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != DEVICE_MINER_NOTIFICATION_PERMISSION) return;
+
+        if (grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            launchDeviceMiner();
+        } else {
+            pendingMinerPermissionStart = false;
+            if (deviceMinerStateText != null) {
+                deviceMinerStateText.setText(
+                        "START CANCELLED  /  Notification permission was not granted.");
+            }
+        }
     }
 
     private void renderBlocks() {

@@ -7,12 +7,8 @@ def releaseKeystorePassword = System.getenv('MIDNIGHT_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('MIDNIGHT_KEY_ALIAS')
 def releaseKeyPassword = System.getenv('MIDNIGHT_KEY_PASSWORD')
 
-dependencies {
-    implementation 'androidx.biometric:biometric:1.1.0'
-    implementation files('libs/minerbridge.aar')
-}
-
 android {
+    buildFeatures { buildConfig true }
     namespace 'com.midnight.connectivity'
     compileSdk 35
 
@@ -22,6 +18,17 @@ android {
         targetSdk 35
         versionCode 4
         versionName '2.2.0'
+    }
+
+    flavorDimensions += 'distribution'
+
+    productFlavors {
+        play {
+            dimension 'distribution'
+        }
+        direct {
+            dimension 'distribution'
+        }
     }
 
     signingConfigs {
@@ -40,4 +47,9 @@ android {
             minifyEnabled false
         }
     }
+}
+
+dependencies {
+    implementation 'androidx.biometric:biometric:1.1.0'
+    directImplementation files('libs/minerbridge.aar')
 }

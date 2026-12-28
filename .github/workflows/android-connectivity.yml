@@ -13,6 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -74,24 +75,28 @@ jobs:
           test -s "$RUNNER_TEMP/midnight-signing/midnight-release.p12"
           chmod 600 "$RUNNER_TEMP/midnight-signing/midnight-release.p12"
 
-      - name: Build permanently signed release APK
+      - name: Build permanently signed Play and Direct APKs
         working-directory: android-connectivity
         env:
           MIDNIGHT_KEYSTORE_PATH: ${{ runner.temp }}/midnight-signing/midnight-release.p12
           MIDNIGHT_KEYSTORE_PASSWORD: ${{ secrets.MIDNIGHT_KEYSTORE_PASSWORD }}
           MIDNIGHT_KEY_ALIAS: ${{ secrets.MIDNIGHT_KEY_ALIAS }}
           MIDNIGHT_KEY_PASSWORD: ${{ secrets.MIDNIGHT_KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assemblePlayRelease assembleDirectRelease
 
-      - name: Verify APK signature
-        run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --print-certs android-connectivity/app/build/outputs/apk/release/app-release.apk
+      - name: Verify Play APK signature
+        run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --print-certs android-connectivity/app/build/outputs/apk/play/release/app-play-release.apk
 
-      - name: Upload APK
+      - name: Verify Direct APK signature
+        run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --print-certs android-connectivity/app/build/outputs/apk/direct/release/app-direct-release.apk
+
+      - name: Upload MIDNIGHT editions
         uses: actions/upload-artifact@v4
         with:
-          name: midnight-command-centre-release
+          name: midnight-command-centre-editions
           path: |
-            android-connectivity/app/build/outputs/apk/release/app-release.apk
+            android-connectivity/app/build/outputs/apk/play/release/app-play-release.apk
+            android-connectivity/app/build/outputs/apk/direct/release/app-direct-release.apk
             android-connectivity/app/libs/minerbridge.aar
           if-no-files-found: error
           retention-days: 14
