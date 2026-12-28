@@ -42,6 +42,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/midnight-signing"
           printf "%s" "$MIDNIGHT_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/midnight-signing/midnight-release.p12"
+          test -s "$RUNNER_TEMP/midnight-signing/midnight-release.p12"
           chmod 600 "$RUNNER_TEMP/midnight-signing/midnight-release.p12"
 
       - name: Build permanently signed release APK

@@ -1,6 +1,8 @@
 package com.midnight.connectivity;
 
-import android.app.Activity;
+import androidx.fragment.app.FragmentActivity;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -13,6 +15,7 @@ import android.net.NetworkRequest;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -48,7 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Wallet balances, individual worker identities and AI model answers are
  * intentionally not fabricated; those integrations require their own sources.
  */
-public final class MainActivity extends Activity {
+public final class MainActivity extends FragmentActivity {
     private static final int BLACK = Color.rgb(5, 7, 9);
     private static final int PANEL = Color.rgb(17, 21, 25);
     private static final int PANEL_ALT = Color.rgb(23, 29, 34);
@@ -124,9 +127,16 @@ public final class MainActivity extends Activity {
     private String currentDifficulty = "Unavailable";
     private long lastSnapshotTime = 0L;
 
+    private static final long LOCK_AFTER_MS = 50000L;
+    private volatile boolean sessionUnlocked = false;
+    private boolean backgrounded = false;
+    private boolean authInProgress = false;
+    private long backgroundStartedAt = 0L;
+    private TextView lockStatusText;
+
     private final Runnable poll = new Runnable() {
         @Override public void run() {
-            if (!alive) return;
+            if (!alive || !sessionUnlocked) return;
             fetchStats();
             fetchMiners();
             fetchBlocks();
@@ -146,23 +156,197 @@ public final class MainActivity extends Activity {
         boolean onboardingComplete = getSharedPreferences("midnight_onboarding", MODE_PRIVATE)
                 .getBoolean("complete", false);
         if (onboardingComplete) {
-            buildShell();
-            renderPage();
+            sessionUnlocked = false;
+            showLockScreen();
         } else {
             renderWelcome();
         }
+    }
+
+    private void startProtectedServices() {
+        if (!alive || !sessionUnlocked) return;
+        handler.removeCallbacks(poll);
         registerNetworkMonitor();
         fetchStats();
         fetchMiners();
         fetchBlocks();
+
         if (!walletAddress.isEmpty()) {
             accountStatus = "Saved public address restored. Refreshing pool account…";
             walletAddressDraft = walletAddress;
             handler.postDelayed(() -> {
-                if (alive && !walletAddress.isEmpty()) connectPoolAccount();
+                if (alive && sessionUnlocked && !walletAddress.isEmpty()) {
+                    connectPoolAccount();
+                }
             }, 700L);
         }
         handler.postDelayed(poll, POLL_MS);
+    }
+
+    private void stopProtectedServices() {
+        handler.removeCallbacks(poll);
+        unregisterNetworkMonitor();
+    }
+
+    private void showLockScreen() {
+        appRoot = new LinearLayout(this);
+        appRoot.setOrientation(LinearLayout.VERTICAL);
+        appRoot.setGravity(Gravity.CENTER);
+        appRoot.setPadding(dp(28), dp(30), dp(28), dp(30));
+        appRoot.setBackgroundColor(BLACK);
+
+        TextView emblem = text("M", WHITE, 54);
+        emblem.setGravity(Gravity.CENTER);
+        emblem.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        emblem.setBackground(round(PANEL_ALT, 30, CYAN));
+        LinearLayout.LayoutParams emblemParams =
+                new LinearLayout.LayoutParams(dp(104), dp(104));
+        emblemParams.bottomMargin = dp(25);
+        appRoot.addView(emblem, emblemParams);
+
+        TextView brand = text("MIDNIGHT", WHITE, 27);
+        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        brand.setLetterSpacing(0.18f);
+        brand.setGravity(Gravity.CENTER);
+        appRoot.addView(brand);
+
+        TextView descriptor = text("SECURE DIGITAL ECOSYSTEM", CYAN, 10);
+        descriptor.setGravity(Gravity.CENTER);
+        descriptor.setLetterSpacing(0.12f);
+        LinearLayout.LayoutParams descriptorParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        descriptorParams.topMargin = dp(12);
+        appRoot.addView(descriptor, descriptorParams);
+
+        TextView heading = text("YOUR SESSION IS PROTECTED", WHITE, 15);
+        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        heading.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams headingParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        headingParams.topMargin = dp(38);
+        appRoot.addView(heading, headingParams);
+
+        TextView detail = text(
+                "Authenticate with your device biometrics or secure screen lock to continue.",
+                MUTED, 13);
+        detail.setGravity(Gravity.CENTER);
+        detail.setLineSpacing(dp(5), 1f);
+        LinearLayout.LayoutParams detailParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = dp(12);
+        appRoot.addView(detail, detailParams);
+
+        lockStatusText = text("SECURE SESSION LOCKED", GOLD, 11);
+        lockStatusText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams statusParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        statusParams.topMargin = dp(24);
+        appRoot.addView(lockStatusText, statusParams);
+
+        Button unlock = new Button(this);
+        unlock.setText("UNLOCK MIDNIGHT");
+        unlock.setTextColor(BLACK);
+        unlock.setTextSize(12);
+        unlock.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        unlock.setAllCaps(true);
+        unlock.setBackground(round(CYAN, 14, CYAN));
+        LinearLayout.LayoutParams buttonParams =
+                new LinearLayout.LayoutParams(-1, dp(54));
+        buttonParams.topMargin = dp(24);
+        appRoot.addView(unlock, buttonParams);
+        unlock.setOnClickListener(v -> authenticateSession());
+
+        setContentView(appRoot);
+    }
+
+    private void authenticateSession() {
+        if (!alive || sessionUnlocked || authInProgress) return;
+        authInProgress = true;
+        if (lockStatusText != null) {
+            lockStatusText.setText("WAITING FOR DEVICE AUTHENTICATION");
+        }
+
+        BiometricPrompt prompt = new BiometricPrompt(
+                this,
+                ContextCompat.getMainExecutor(this),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence message) {
+                        authInProgress = false;
+                        if (!alive || sessionUnlocked) return;
+                        if (lockStatusText != null) {
+                            lockStatusText.setText("AUTHENTICATION REQUIRED  ·  " + message);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationFailed() {
+                        if (lockStatusText != null) {
+                            lockStatusText.setText("NOT RECOGNIZED  ·  TRY AGAIN");
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationSucceeded(
+                            BiometricPrompt.AuthenticationResult result) {
+                        authInProgress = false;
+                        if (!alive) return;
+                        sessionUnlocked = true;
+                        backgrounded = false;
+                        buildShell();
+                        renderPage();
+                        startProtectedServices();
+                    }
+                });
+
+        BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock MIDNIGHT")
+                .setSubtitle("Verify your identity to access your secure session")
+                .setDeviceCredentialAllowed(true)
+                .build();
+
+        try {
+            prompt.authenticate(info);
+        } catch (Exception e) {
+            authInProgress = false;
+            if (lockStatusText != null) {
+                lockStatusText.setText("DEVICE AUTHENTICATION UNAVAILABLE");
+            }
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (!alive) return;
+
+        boolean onboardingComplete = getSharedPreferences("midnight_onboarding", MODE_PRIVATE)
+                .getBoolean("complete", false);
+
+        if (!onboardingComplete) return;
+
+        if (backgrounded && SystemClock.elapsedRealtime() - backgroundStartedAt > LOCK_AFTER_MS) {
+            sessionUnlocked = false;
+            stopProtectedServices();
+            showLockScreen();
+        }
+        backgrounded = false;
+
+        if (sessionUnlocked) {
+            startProtectedServices();
+        }
+
+        if (!sessionUnlocked && !authInProgress) {
+            authenticateSession();
+        }
+    }
+
+    @Override protected void onStop() {
+        if (sessionUnlocked && !authInProgress) {
+            backgroundStartedAt = SystemClock.elapsedRealtime();
+            backgrounded = true;
+            stopProtectedServices();
+        }
+        super.onStop();
     }
 
     private void renderWelcome() {
@@ -249,8 +433,11 @@ public final class MainActivity extends Activity {
         getSharedPreferences("midnight_onboarding", MODE_PRIVATE)
                 .edit().putBoolean("complete", true).apply();
         activePage = connectAccount ? "WALLET" : "HOME";
+        sessionUnlocked = true;
+        backgrounded = false;
         buildShell();
         renderPage();
+        startProtectedServices();
     }
 
     private void buildShell() {
@@ -785,6 +972,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connectPoolAccount() {
+        if (!alive || !sessionUnlocked) return;
         final String address = walletAddressDraft.trim();
 
         if (!address.matches("(?i)^0x[0-9a-f]{40}$")) {
@@ -1025,7 +1213,7 @@ public final class MainActivity extends Activity {
     }
 
     private void fetchStats() {
-        if (!alive || !statsBusy.compareAndSet(false, true)) return;
+        if (!alive || !sessionUnlocked || !statsBusy.compareAndSet(false, true)) return;
         io.execute(() -> {
             HttpURLConnection c = null;
             try {
@@ -1059,7 +1247,7 @@ public final class MainActivity extends Activity {
                 final long finalHeight = height;
                 final String finalDifficulty = difficulty;
                 runOnUiThread(() -> {
-                    if (!alive) return;
+                    if (!alive || !sessionUnlocked) return;
                     currentHashrate = hr;
                     currentMiners = miners;
                     currentMatured = matured;
@@ -1074,7 +1262,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (!alive) return;
+                    if (!alive || !sessionUnlocked) return;
                     if (!hasStats) feedMessage = "FEED UNAVAILABLE";
                     updateHeader();
                 });
@@ -1086,7 +1274,7 @@ public final class MainActivity extends Activity {
     }
 
     private void fetchMiners() {
-        if (!alive || !minersBusy.compareAndSet(false, true)) return;
+        if (!alive || !sessionUnlocked || !minersBusy.compareAndSet(false, true)) return;
         io.execute(() -> {
             HttpURLConnection c = null;
             try {
@@ -1109,7 +1297,7 @@ public final class MainActivity extends Activity {
                 final int off = offline;
                 final JSONObject snapshot = miners;
                 runOnUiThread(() -> {
-                    if (!alive) return;
+                    if (!alive || !sessionUnlocked) return;
                     String event = "";
                     if (previousMinerSnapshot != null) {
                         java.util.Iterator<String> currentKeys = snapshot.keys();
@@ -1159,7 +1347,7 @@ public final class MainActivity extends Activity {
     }
 
     private void fetchBlocks() {
-        if (!alive || !blocksBusy.compareAndSet(false, true)) return;
+        if (!alive || !sessionUnlocked || !blocksBusy.compareAndSet(false, true)) return;
         io.execute(() -> {
             HttpURLConnection c = null;
             try {
@@ -1181,7 +1369,7 @@ public final class MainActivity extends Activity {
                         matured == null ? 0 : matured.length());
 
                 runOnUiThread(() -> {
-                    if (!alive) return;
+                    if (!alive || !sessionUnlocked) return;
                     candidateRecords = candidates;
                     immatureRecords = immature;
                     maturedRecords = matured;
@@ -1225,6 +1413,7 @@ public final class MainActivity extends Activity {
     }
 
     private void registerNetworkMonitor() {
+        if (!alive || !sessionUnlocked || networkCallback != null) return;
         NetworkRequest request = new NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
         networkCallback = new ConnectivityManager.NetworkCallback() {
@@ -1245,8 +1434,16 @@ public final class MainActivity extends Activity {
         refreshNetworkStatus();
     }
 
+    private void unregisterNetworkMonitor() {
+        if (networkCallback == null) return;
+        try {
+            connectivity.unregisterNetworkCallback(networkCallback);
+        } catch (Exception ignored) { }
+        networkCallback = null;
+    }
+
     private void refreshNetworkStatus() {
-        if (!alive) return;
+        if (!alive || !sessionUnlocked) return;
         Network[] available;
         try {
             available = connectivity.getAllNetworks();
@@ -1267,7 +1464,7 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             StringBuilder report = new StringBuilder();
             for (Network network : available) {
-                if (!alive) return;
+                if (!alive || !sessionUnlocked) return;
                 NetworkCapabilities caps;
                 try {
                     caps = connectivity.getNetworkCapabilities(network);
@@ -1344,11 +1541,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         alive = false;
+        sessionUnlocked = false;
         handler.removeCallbacks(poll);
-        if (networkCallback != null) {
-            try { connectivity.unregisterNetworkCallback(networkCallback); }
-            catch (Exception ignored) { }
-        }
+        unregisterNetworkMonitor();
         io.shutdownNow();
         super.onDestroy();
     }
