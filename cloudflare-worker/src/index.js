@@ -175,6 +175,7 @@ export default {
     }
 
     let socket;
+    let upstreamPreview = "";
 
     try {
       socket = connect(
@@ -199,6 +200,7 @@ export default {
       const reader = socket.readable.getReader();
       const rawResponse = await readAll(reader);
       reader.releaseLock();
+      upstreamPreview = decoder.decode(rawResponse.subarray(0, 512));
 
       return parseHttpResponse(rawResponse, request.method);
     } catch (error) {
@@ -206,7 +208,8 @@ export default {
       return Response.json(
         {
           error: "MIDNIGHT API upstream is temporarily unavailable.",
-          diagnostic: String(error).slice(0, 500)
+          diagnostic: String(error).slice(0, 300),
+          upstreamPreview: JSON.stringify(upstreamPreview)
         },
         { status: 502 }
       );
