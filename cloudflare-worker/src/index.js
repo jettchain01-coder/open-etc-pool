@@ -204,7 +204,10 @@ export default {
     } catch (error) {
       console.error("MIDNIGHT API bridge failure:", String(error));
       return Response.json(
-        { error: "MIDNIGHT API upstream is temporarily unavailable." },
+        {
+          error: "MIDNIGHT API upstream is temporarily unavailable.",
+          diagnostic: String(error).slice(0, 500)
+        },
         { status: 502 }
       );
     } finally {
