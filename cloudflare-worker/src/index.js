@@ -194,7 +194,6 @@ export default {
         "Connection: close\r\n\r\n";
 
       await writer.write(encoder.encode(rawRequest));
-      await writer.close();
       writer.releaseLock();
 
       const reader = socket.readable.getReader();
