@@ -5,6 +5,12 @@ on:
     branches:
       - midnight-pages-deploy
   workflow_dispatch:
+    inputs:
+      activate_api:
+        description: "Activate Pages API only after the OpenPort gateway is verified"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,11 +66,26 @@ jobs:
             exit 1
           fi
 
+      - name: Deploy MIDNIGHT API TCP bridge
+        id: deploy-api-bridge
+        working-directory: cloudflare-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          DEPLOY_OUTPUT="$(npx --yes wrangler@4 deploy --config wrangler.jsonc 2>&1)"
+          printf '%s\n' "$DEPLOY_OUTPUT"
+          WORKER_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' | tail -n 1 || true)"
+          test -n "$WORKER_URL"
+          echo "origin=$WORKER_URL" >> "$GITHUB_OUTPUT"
+
       - name: Configure pool API origin
+        if: github.event_name == 'workflow_dispatch' && inputs.activate_api
         env:
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          POOL_ORIGIN: ${{ secrets.POOL_ORIGIN }}
+          POOL_ORIGIN: ${{ steps.deploy-api-bridge.outputs.origin }}
         run: |
           set -e
           test -n "$POOL_ORIGIN"
@@ -100,6 +121,7 @@ jobs:
           echo "Pool API origin configured."
 
       - name: Deploy MIDNIGHT website and Pages Functions
+        if: github.event_name != 'workflow_dispatch' || inputs.activate_api
         working-directory: web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
