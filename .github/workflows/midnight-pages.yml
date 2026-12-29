@@ -68,20 +68,31 @@ jobs:
 
       - name: Deploy MIDNIGHT API TCP bridge
         id: deploy-api-bridge
+        continue-on-error: true
         working-directory: cloudflare-worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          set -euo pipefail
-          DEPLOY_OUTPUT="$(npx --yes wrangler@4 deploy --config wrangler.jsonc 2>&1)"
-          printf '%s\n' "$DEPLOY_OUTPUT"
-          WORKER_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' | tail -n 1 || true)"
-          test -n "$WORKER_URL"
+          set -uo pipefail
+          DEPLOY_LOG="$RUNNER_TEMP/midnight-worker-deploy.log"
+          if npx --yes wrangler@4 deploy --config wrangler.jsonc 2>&1 | tee "$DEPLOY_LOG"; then
+            DEPLOY_STATUS=0
+          else
+            DEPLOY_STATUS=$?
+          fi
+          if [ "$DEPLOY_STATUS" -ne 0 ]; then
+            echo "Wrangler deployment failed with status $DEPLOY_STATUS."
+            false
+          fi
+          WORKER_URL="$(grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' "$DEPLOY_LOG" | tail -n 1 || true)"
+          if [ -z "$WORKER_URL" ]; then
+            echo "Worker URL was not found in Wrangler output."
+            false
+          fi
           echo "origin=$WORKER_URL" >> "$GITHUB_OUTPUT"
-
       - name: Configure pool API origin
-        if: github.event_name == 'workflow_dispatch' && inputs.activate_api
+        if: github.event_name == 'workflow_dispatch' && inputs.activate_api && steps.deploy-api-bridge.outcome == 'success'
         env:
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -121,7 +132,6 @@ jobs:
           echo "Pool API origin configured."
 
       - name: Deploy MIDNIGHT website and Pages Functions
-        if: github.event_name != 'workflow_dispatch' || inputs.activate_api
         working-directory: web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
