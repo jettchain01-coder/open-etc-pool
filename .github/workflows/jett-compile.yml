@@ -1,6 +1,10 @@
 name: MIDNIGHT JETT Compile Check
 
 on:
+  push:
+    paths:
+      - "android-connectivity/**"
+      - ".github/workflows/jett-compile.yml"
   workflow_dispatch:
 
 permissions:
