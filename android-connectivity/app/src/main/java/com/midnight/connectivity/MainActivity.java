@@ -1431,34 +1431,250 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void renderJett() {
-        pageTitle("JETT INTELLIGENCE", "Evidence-led operations assistance for the MIDNIGHT ecosystem.");
+        pageTitle("JETT", "MIDNIGHT INTELLIGENCE  /  CONVERSATIONAL OPERATIONS");
+
         LinearLayout hero = card();
         hero.addView(text("JETT  /  INTELLIGENCE CORE", MINT, 9));
-        TextView title = text("Operational awareness", WHITE, 23);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setPadding(0, dp(8), 0, dp(5));
-        hero.addView(title);
-        hero.addView(text("This first layer interprets verified application telemetry. Advanced language-model reasoning, voice and predictive models will be integrated as separate, testable capabilities.", MUTED, 11));
+        TextView heading = text("Your MIDNIGHT operations companion", WHITE, 20);
+        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        heading.setPadding(0, dp(8), 0, dp(5));
+        hero.addView(heading);
+        hero.addView(text(
+                "Ask about pool performance, miners, block lifecycle and the evidence currently available to this app.",
+                MUTED, 11));
         add(hero);
-        section("LIVE EVIDENCE");
+
+        section("CONVERSATION");
+        LinearLayout conversation = card();
+
+        android.widget.ScrollView transcriptScroll =
+                new android.widget.ScrollView(this);
+        transcriptScroll.setFillViewport(false);
+
+        LinearLayout transcript = new LinearLayout(this);
+        transcript.setOrientation(LinearLayout.VERTICAL);
+        transcript.setPadding(0, 0, 0, dp(8));
+
+        android.content.SharedPreferences memory =
+                getSharedPreferences("midnight_jett_conversation", MODE_PRIVATE);
+        org.json.JSONArray history;
+        try {
+            history = new org.json.JSONArray(
+                    memory.getString("history", "[]"));
+        } catch (Exception ignored) {
+            history = new org.json.JSONArray();
+        }
+
+        if (history.length() == 0) {
+            transcript.addView(text(
+                    "JETT ONLINE  /  LOCAL EVIDENCE MODE\n\n"
+                    + "Hello. I can interpret the MIDNIGHT data currently "
+                    + "available on this device. Ask me about pool status, "
+                    + "worker activity or block records.",
+                    MINT, 12));
+        } else {
+            for (int i = 0; i < history.length(); i++) {
+                org.json.JSONObject item = history.optJSONObject(i);
+                if (item == null) continue;
+                boolean user = item.optBoolean("user", false);
+                transcript.addView(text(
+                        (user ? "YOU" : "JETT") + "\n"
+                        + item.optString("message", ""),
+                        user ? CYAN : WHITE, 12));
+                View gap = new View(this);
+                gap.setLayoutParams(new LinearLayout.LayoutParams(
+                        1, dp(12)));
+                transcript.addView(gap);
+            }
+        }
+
+        transcriptScroll.addView(transcript,
+                new android.widget.ScrollView.LayoutParams(
+                        -1, -2));
+        conversation.addView(transcriptScroll,
+                new LinearLayout.LayoutParams(-1, dp(260)));
+
+        android.widget.EditText composer =
+                new android.widget.EditText(this);
+        composer.setTextColor(WHITE);
+        composer.setHintTextColor(MUTED);
+        composer.setHint("Message JETT...");
+        composer.setTextSize(14);
+        composer.setSingleLine(false);
+        composer.setMinLines(2);
+        composer.setMaxLines(4);
+        composer.setPadding(dp(12), dp(10), dp(12), dp(10));
+        composer.setBackground(round(
+                Color.rgb(12, 19, 25), 11,
+                Color.rgb(45, 65, 73)));
+        LinearLayout.LayoutParams inputParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        inputParams.topMargin = dp(12);
+        conversation.addView(composer, inputParams);
+
+        TextView send = text("SEND MESSAGE  →", CYAN, 11);
+        send.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        send.setGravity(android.view.Gravity.CENTER);
+        send.setPadding(dp(12), dp(15), dp(12), dp(15));
+        send.setBackground(round(
+                Color.rgb(15, 37, 43), 10,
+                Color.rgb(42, 102, 108)));
+        LinearLayout.LayoutParams sendParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        sendParams.topMargin = dp(9);
+        conversation.addView(send, sendParams);
+
+        send.setOnClickListener(v -> {
+            String question = composer.getText().toString().trim();
+            if (question.isEmpty()) return;
+
+            org.json.JSONArray updated;
+            try {
+                updated = new org.json.JSONArray(
+                        memory.getString("history", "[]"));
+            } catch (Exception ignored) {
+                updated = new org.json.JSONArray();
+            }
+
+            String response = answerJettLocally(question);
+
+            updated.put(new org.json.JSONObject()
+                    .put("user", true)
+                    .put("message", question));
+            updated.put(new org.json.JSONObject()
+                    .put("user", false)
+                    .put("message", response));
+
+            while (updated.length() > 40) {
+                org.json.JSONArray trimmed = new org.json.JSONArray();
+                for (int i = 2; i < updated.length(); i++) {
+                    trimmed.put(updated.opt(i));
+                }
+                updated = trimmed;
+            }
+
+            memory.edit().putString("history", updated.toString()).apply();
+            renderPage();
+        });
+
+        add(conversation);
+
+        TextView clear = text("CLEAR CONVERSATION HISTORY", MUTED, 9);
+        clear.setGravity(android.view.Gravity.RIGHT);
+        clear.setPadding(0, dp(10), 0, dp(5));
+        clear.setOnClickListener(v -> {
+            memory.edit().remove("history").apply();
+            renderPage();
+        });
+        add(clear);
+
+        section("EVIDENCE CONNECTION");
         LinearLayout evidence = card();
-        evidence.addView(text("POOL FEED", CYAN, 9));
-        evidence.addView(spacedText(hasStats ? "A valid pool statistics snapshot has been received." : "No valid pool statistics snapshot is currently available.", WHITE));
-        evidence.addView(text("WORKER FEED", CYAN, 9));
-        evidence.addView(spacedText(hasMiners ? "The miner endpoint has returned worker summary data." : "Worker summary data is not yet verified.", WHITE));
-        evidence.addView(text("BLOCK FEED", CYAN, 9));
-        evidence.addView(spacedText(hasBlocks ? "The blocks endpoint has returned lifecycle data." : "Block lifecycle data is not yet verified.", WHITE));
+        evidence.addView(text(
+                "POOL  /  " + evidenceState(statsFresh, hasStats),
+                statsFresh ? MINT : GOLD, 10));
+        evidence.addView(text(
+                "WORKERS  /  " + evidenceState(minersFresh, hasMiners),
+                minersFresh ? MINT : GOLD, 10));
+        evidence.addView(text(
+                "BLOCKS  /  " + evidenceState(blocksFresh, hasBlocks),
+                blocksFresh ? MINT : GOLD, 10));
         add(evidence);
-        section("RULE-BASED OBSERVATIONS");
-        LinearLayout insight = card();
-        jettSummary = text(buildJettInsight(), WHITE, 12);
-        insight.addView(jettSummary);
-        add(insight);
-        LinearLayout boundary = card();
-        boundary.addView(text("TRUST BOUNDARY", GOLD, 9));
-        boundary.addView(spacedText("JETT does not control miners, change thermal limits, sign transactions or move funds in this release. Recommendations and future actions will require explicit permissions.", MUTED));
-        add(boundary);
+
+        section("INTELLIGENCE BOUNDARY");
+        add(text(
+                "This version answers from local application evidence. "
+                + "It does not claim external model reasoning or control "
+                + "miners, sign transactions or move funds.",
+                MUTED, 10));
+
         addRefreshButton();
+    }
+
+    private String answerJettLocally(String question) {
+        String q = question.toLowerCase(java.util.Locale.US);
+
+        if (q.matches(".*\\b(hello|hi|hey|good morning|good evening)\\b.*")) {
+            return "Hello. I'm here. I can examine the MIDNIGHT pool, "
+                    + "worker and block evidence available in this app. "
+                    + "What would you like to investigate?";
+        }
+
+        if (q.contains("help") || q.contains("what can you do")
+                || q.contains("capabilities")) {
+            return "I can currently explain pool hashrate and miner count, "
+                    + "worker-feed availability, block lifecycle totals, "
+                    + "and whether those observations are live or stale. "
+                    + "My answers are based on the app's received data.";
+        }
+
+        if (q.contains("block") || q.contains("candidate")
+                || q.contains("matured") || q.contains("immature")) {
+            if (!hasBlocks) {
+                return "BLOCK EVIDENCE UNAVAILABLE. The app has not yet "
+                        + "received a valid block lifecycle response. "
+                        + "I cannot confirm candidate, immature or matured totals.";
+            }
+            return "BLOCK LIFECYCLE / " + evidenceState(blocksFresh, hasBlocks)
+                    + "\nCandidates: " + blockCandidateCount
+                    + "\nImmature: " + blockImmatureCount
+                    + "\nMatured: " + blockMaturedCount
+                    + (blocksFresh
+                        ? "\nThe latest block endpoint response was accepted."
+                        : "\nThese are retained records; the latest request failed.")
+                    + "\nThese counts alone do not prove a wallet payout.";
+        }
+
+        if (q.contains("worker") || q.contains("miner")
+                || q.contains("device") || q.contains("redmi")
+                || q.contains("s10")) {
+            if (!hasMiners) {
+                return "WORKER EVIDENCE UNAVAILABLE. No valid worker "
+                        + "snapshot has been received by this app yet.";
+            }
+            return "WORKER FEED / " + evidenceState(minersFresh, hasMiners)
+                    + "\nRegistered miners: " + currentMiners
+                    + "\nOnline: " + onlineMiners
+                    + "\nOffline: " + offlineMiners
+                    + (minersFresh
+                        ? "\nThe latest worker response is live."
+                        : "\nThe last worker records are retained but stale.")
+                    + "\nAn aggregate pool count cannot establish the "
+                    + "condition of a particular device.";
+        }
+
+        if (q.contains("hashrate") || q.contains("hash rate")
+                || q.contains("performance")) {
+            if (!hasStats || Double.isNaN(currentHashrate)) {
+                return "HASHRATE UNAVAILABLE. I do not have a valid "
+                        + "pool hashrate measurement to report.";
+            }
+            return "POOL HASHRATE / " + evidenceState(statsFresh, hasStats)
+                    + "\nReported aggregate hashrate: "
+                    + formatHashrate(currentHashrate)
+                    + "\nReported miners: " + currentMiners
+                    + (statsFresh
+                        ? "\nThis is the latest accepted pool snapshot."
+                        : "\nThis is the last valid snapshot, not a "
+                          + "confirmed current measurement.");
+        }
+
+        if (q.contains("status") || q.contains("health")
+                || q.contains("overview") || q.contains("midnight")) {
+            return buildCommandBriefing()
+                    + "\n\nPOOL FEED: " + evidenceState(statsFresh, hasStats)
+                    + "\nWORKER FEED: " + evidenceState(minersFresh, hasMiners)
+                    + "\nBLOCK FEED: " + evidenceState(blocksFresh, hasBlocks)
+                    + "\n\nI can report received evidence, but I will not "
+                    + "declare the entire mining system healthy from "
+                    + "these feeds alone.";
+        }
+
+        return "I received your message: \"" + question + "\"\n\n"
+                + "I'm currently operating in local evidence mode. "
+                + "I can answer questions about pool status, hashrate, "
+                + "miners, workers and block lifecycle. I won't invent "
+                + "an answer when the required evidence is missing.";
     }
 
     private void pageTitle(String title, String subtitle) {
