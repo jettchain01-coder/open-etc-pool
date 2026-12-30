@@ -66,7 +66,7 @@ public final class MainActivity extends FragmentActivity {
     private static final int MINT = Color.rgb(111, 225, 184);
     private static final int GOLD = Color.rgb(211, 184, 133);
     private static final String API = "https://midnightetc.pages.dev/api/";
-    private static final String[] NAV_KEYS = {"HOME", "MINING", "BLOCKS", "NETWORK", "WALLET", "JETT"};
+    private static final String[] NAV_KEYS = {"COMMAND", "OPERATIONS", "ECOSYSTEM", "JETT"};
     private static final long POLL_MS = 15000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -108,12 +108,16 @@ public final class MainActivity extends FragmentActivity {
     private TextView blockSummary;
     private TextView networkSummary;
     private TextView jettSummary;
+    private TextView commandBriefing;
+    private TextView commandEnvironmentStatus;
     private TextView networkStatusText;
     private String networkStatus = "Checking Android connectivity...";
 
     private volatile boolean alive = true;
     private boolean hasStats = false;
     private boolean hasMiners = false;
+    private boolean statsFresh = false;
+    private boolean minersFresh = false;
     private JSONObject previousMinerSnapshot = null;
     private String jettLatestEvent = "";
     private LinearLayout jettEventCard;
@@ -143,7 +147,9 @@ public final class MainActivity extends FragmentActivity {
         }
     };
     private boolean hasBlocks = false;
+    private boolean blocksFresh = false;
     private String activePage = "HOME";
+    private MidnightEnvironment currentEnvironment = MidnightEnvironment.COMMAND;
     private String feedMessage = "CONNECTING TO VERIFIED FEED";
     private double currentHashrate = Double.NaN;
     private int currentMiners = -1;
@@ -540,8 +546,8 @@ public final class MainActivity extends FragmentActivity {
         nav.setPadding(dp(5), dp(8), dp(5), dp(8));
         nav.setBackground(round(PANEL, 18));
         String[][] items = {
-                {"HOME", "⌂"}, {"MINING", "◈"}, {"BLOCKS", "▦"},
-                {"NETWORK", "◎"}, {"WALLET", "◇"}, {"JETT", "✳"}
+                {"COMMAND", "⌂"}, {"OPERATIONS", "◈"},
+                {"ECOSYSTEM", "◇"}, {"JETT", "✳"}
         };
         for (String[] item : items) {
             final String key = item[0];
@@ -557,7 +563,7 @@ public final class MainActivity extends FragmentActivity {
             tab.addView(glyph);
             tab.addView(label);
             tab.setOnClickListener(v -> {
-                activePage = key;
+                activePage = MidnightEnvironment.valueOf(key).defaultPage();
                 renderPage();
             });
             nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -568,10 +574,43 @@ public final class MainActivity extends FragmentActivity {
         setContentView(appRoot);
     }
 
+    private void renderOperationsNavigation() {
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setGravity(Gravity.CENTER);
+        tabs.setPadding(dp(5), dp(5), dp(5), dp(5));
+        tabs.setBackground(round(PANEL, 12));
+
+        String[] pages = {"MINING", "BLOCKS", "NETWORK"};
+        for (String page : pages) {
+            TextView tab = text(
+                    page,
+                    page.equals(activePage) ? CYAN : MUTED,
+                    9);
+            tab.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(8), dp(11), dp(8), dp(11));
+            tab.setOnClickListener(v -> {
+                activePage = page;
+                renderPage();
+            });
+            tabs.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(14);
+        pageBody.addView(tabs, params);
+    }
+
     private void renderPage() {
         if (pageBody == null) return;
         handler.removeCallbacks(deviceMinerRefresh);
         pageBody.removeAllViews();
+        currentEnvironment = MidnightEnvironment.fromLegacyPage(activePage);
+        if (currentEnvironment == MidnightEnvironment.OPERATIONS) {
+            renderOperationsNavigation();
+        }
         switch (activePage) {
             case "MINING": renderMining(); break;
             case "BLOCKS": renderBlocks(); break;
@@ -588,15 +627,31 @@ public final class MainActivity extends FragmentActivity {
         if (navigationBar == null) return;
         for (int i = 0; i < navigationBar.getChildCount(); i++) {
             LinearLayout tab = (LinearLayout) navigationBar.getChildAt(i);
-            boolean selected = NAV_KEYS[i].equals(activePage);
+            boolean selected = NAV_KEYS[i].equals(currentEnvironment.name());
             ((TextView) tab.getChildAt(0)).setTextColor(selected ? CYAN : MUTED);
             ((TextView) tab.getChildAt(1)).setTextColor(selected ? WHITE : MUTED);
         }
     }
 
     private void renderHome() {
-        pageTitle("NETWORK OVERVIEW",
-                "Ethereum Classic  /  MIDNIGHT Mainnet");
+        pageTitle("COMMAND",
+                "MIDNIGHT  /  Mainnet intelligence environment");
+
+        LinearLayout briefing = card();
+        briefing.setPadding(dp(15), dp(14), dp(15), dp(14));
+        briefing.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(39, 58, 61)));
+
+        TextView briefingLabel = text(
+                "COMMAND BRIEFING  /  VERIFIED OBSERVATIONS", MINT, 8);
+        briefingLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        briefingLabel.setLetterSpacing(0.09f);
+        briefing.addView(briefingLabel);
+
+        commandBriefing = text(buildCommandBriefing(), WHITE, 11);
+        commandBriefing.setPadding(0, dp(9), 0, 0);
+        briefing.addView(commandBriefing);
+        add(briefing);
 
         // Compact network performance hero.
         LinearLayout hero = card();
@@ -727,6 +782,26 @@ public final class MainActivity extends FragmentActivity {
         lastUpdated.setPadding(0, dp(12), 0, 0);
         status.addView(lastUpdated);
         add(status);
+
+        // Cross-environment awareness.
+        section("MIDNIGHT ENVIRONMENT STATUS");
+
+        LinearLayout environment = card();
+        environment.setPadding(dp(14), dp(13), dp(14), dp(13));
+        environment.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(39, 58, 61)));
+
+        TextView environmentLabel = text(
+                "CONNECTED SYSTEMS  /  LIVE AVAILABILITY", MINT, 8);
+        environmentLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        environmentLabel.setLetterSpacing(0.09f);
+        environment.addView(environmentLabel);
+
+        commandEnvironmentStatus = text(
+                buildCommandEnvironmentStatus(), WHITE, 10);
+        commandEnvironmentStatus.setPadding(0, dp(10), 0, 0);
+        environment.addView(commandEnvironmentStatus);
+        add(environment);
 
         // Contextual JETT intelligence.
         section("JETT  /  INTELLIGENCE");
@@ -1514,16 +1589,18 @@ public final class MainActivity extends FragmentActivity {
 
     private void updateHeader() {
         if (feedBadge == null) return;
-        feedBadge.setText(hasStats ? "●  LIVE FEED" : "●  " + feedMessage);
-        feedBadge.setTextColor(hasStats ? MINT : CYAN);
+        feedBadge.setText(statsFresh ? "●  LIVE FEED"
+                : hasStats ? "●  STALE FEED" : "●  " + feedMessage);
+        feedBadge.setTextColor(statsFresh ? MINT : hasStats ? GOLD : CYAN);
     }
 
     private void updateMetrics() {
         updateHeader();
         if (poolHashrate != null) poolHashrate.setText(formatHashrate(currentHashrate));
         if (homeFeedState != null) {
-            homeFeedState.setText(hasStats ? "●  VERIFIED POOL SNAPSHOT" : "●  AWAITING VERIFIED SNAPSHOT");
-            homeFeedState.setTextColor(hasStats ? MINT : GOLD);
+            homeFeedState.setText(statsFresh ? "●  LIVE VERIFIED POOL SNAPSHOT"
+                    : hasStats ? "●  LAST SNAPSHOT STALE" : "●  AWAITING VERIFIED SNAPSHOT");
+            homeFeedState.setTextColor(statsFresh ? MINT : GOLD);
         }
         if (minersOnline != null) minersOnline.setText(currentMiners >= 0 ? String.valueOf(currentMiners) : "—");
         if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
@@ -1532,26 +1609,139 @@ public final class MainActivity extends FragmentActivity {
         if (networkHeight != null) networkHeight.setText("HEIGHT  /  " + (currentHeight > 0 ? longNumber(currentHeight) : "UNAVAILABLE"));
         if (networkDifficulty != null) networkDifficulty.setText("DIFFICULTY  /  " + currentDifficulty);
         if (networkSummary != null) networkSummary.setText("Pool node observation. Latest valid snapshot: " + (lastSnapshotTime > 0 ? time(lastSnapshotTime) : "not yet received"));
-        if (minerSummary != null) minerSummary.setText(hasMiners
-                ? "Miner endpoint received. Online: " + (onlineMiners >= 0 ? onlineMiners : "unavailable")
-                    + "  ·  Offline: " + (offlineMiners >= 0 ? offlineMiners : "unavailable")
-                : "Worker endpoint has not returned verified data.");
-        if (blockSummary != null) blockSummary.setText(hasBlocks
-                ? "Block lifecycle endpoint received. Counts are shown separately from wallet payouts."
-                : "Block lifecycle endpoint has not returned verified data.");
+        if (minerSummary != null) minerSummary.setText(
+                minersFresh
+                        ? "LIVE WORKER DATA. Online: " + onlineMiners
+                                + "  ·  Offline: " + offlineMiners
+                        : hasMiners
+                                ? "STALE WORKER DATA. Last known online: " + onlineMiners
+                                        + "  ·  Offline: " + offlineMiners
+                                : "Worker endpoint has not returned verified data.");
+        if (blockSummary != null) blockSummary.setText(
+                blocksFresh
+                        ? "LIVE BLOCK LIFECYCLE DATA. Counts are separate from wallet payouts."
+                        : hasBlocks
+                                ? "STALE BLOCK DATA. Last known lifecycle records are retained."
+                                : "Block lifecycle endpoint has not returned verified data.");
         if (lastUpdated != null) lastUpdated.setText("LAST UPDATE  /  " + (lastSnapshotTime > 0 ? time(lastSnapshotTime) : "WAITING"));
         if (jettSummary != null) jettSummary.setText(buildJettInsight());
+        if (commandBriefing != null) {
+            commandBriefing.setText(buildCommandBriefing());
+        }
+        if (commandEnvironmentStatus != null) {
+            commandEnvironmentStatus.setText(buildCommandEnvironmentStatus());
+        }
         if (networkStatusText != null) networkStatusText.setText(networkStatus);
         if (!"HOME".equals(activePage)) renderPage();
     }
 
+    private String buildCommandBriefing() {
+        if (!hasStats) {
+            return "AWAITING EVIDENCE  /  No complete verified pool snapshot is available. "
+                    + "Pool performance and operational condition cannot yet be assessed.";
+        }
+
+        if (!statsFresh) {
+            return "STALE OBSERVATION  /  The last valid pool snapshot is retained, "
+                    + "but the latest request failed. Current pool performance cannot "
+                    + "be confirmed.";
+        }
+
+        if (currentMiners == 0) {
+            return "ATTENTION  /  The latest live pool snapshot reports zero miners. "
+                    + "This is an aggregate pool observation, not proof that an "
+                    + "individual device has stopped mining.";
+        }
+
+        if (!minersFresh) {
+            return "PARTIAL VISIBILITY  /  Pool statistics are live, but the latest "
+                    + "worker request failed. Previously received worker records "
+                    + "may be stale.";
+        }
+
+        if (!blocksFresh) {
+            return "PARTIAL VISIBILITY  /  Pool and worker feeds are live. The latest "
+                    + "block lifecycle request failed; previously received block "
+                    + "records may be stale.";
+        }
+
+        if (Double.isNaN(currentHashrate)) {
+            return "INCOMPLETE SNAPSHOT  /  The pool has not supplied a usable hashrate. "
+                    + "Performance assessment is withheld.";
+        }
+
+        return "LIVE POOL OBSERVATION  /  The API reports "
+                + formatHashrate(currentHashrate) + " aggregate hashrate and "
+                + currentMiners + " miners. Worker and block feeds have also "
+                + "responded successfully. This confirms received observations, "
+                + "not overall system health or payout completion.";
+    }
+
+    private String evidenceState(boolean fresh, boolean received) {
+        if (fresh) return "LIVE";
+        return received ? "STALE" : "UNAVAILABLE";
+    }
+
+    private String buildCommandEnvironmentStatus() {
+        String account = walletAddress != null && !walletAddress.trim().isEmpty()
+                ? "POOL ACCOUNT  /  PUBLIC ADDRESS CONNECTED"
+                : "POOL ACCOUNT  /  NOT CONNECTED";
+
+        String connectivity = networkStatus == null || networkStatus.trim().isEmpty()
+                ? "ANDROID CONNECTIVITY  /  STATUS UNAVAILABLE"
+                : "ANDROID CONNECTIVITY  /  " + networkStatus;
+
+        String pool = "POOL API  /  " + evidenceState(statsFresh, hasStats);
+        String workers = "WORKER DATA  /  " + evidenceState(minersFresh, hasMiners);
+        String blocks = "BLOCK DATA  /  " + evidenceState(blocksFresh, hasBlocks);
+
+        String jett;
+        if (statsFresh) {
+            jett = "JETT CONTEXT  /  CURRENT POOL SNAPSHOT AVAILABLE";
+        } else if (hasStats) {
+            jett = "JETT CONTEXT  /  LAST POOL SNAPSHOT IS STALE";
+        } else {
+            jett = "JETT CONTEXT  /  AWAITING VERIFIED POOL SNAPSHOT";
+        }
+
+        return account + "\n"
+                + connectivity + "\n"
+                + pool + "\n"
+                + workers + "\n"
+                + blocks + "\n"
+                + jett;
+    }
+
     private String buildJettInsight() {
-        if (!hasStats) return "No verified pool snapshot is available. JETT will not infer mining health without evidence.";
-        if (currentMiners == 0) return "Observation: the pool API currently reports zero miners. This is a pool-wide count, not proof that a particular device has stopped. Check worker records before diagnosing a device.";
-        if (Double.isNaN(currentHashrate)) return "Observation: the pool has returned a miner count but no usable hashrate value. JETT needs a complete snapshot before assessing performance.";
-        return "Observation: the pool reports " + formatHashrate(currentHashrate)
-                + " and " + currentMiners + " miners. These are aggregate pool measurements. "
-                + "JETT is monitoring verified snapshots; trend and anomaly analysis will require a longer history.";
+        if (!hasStats) {
+            return "No verified pool snapshot is available. JETT will not infer mining health without evidence.";
+        }
+        if (!statsFresh) {
+            return "STALE OBSERVATION: the last valid pool snapshot is retained, "
+                    + "but the latest statistics request failed. JETT will not "
+                    + "present its hashrate or miner count as current.";
+        }
+        if (Double.isNaN(currentHashrate)) {
+            return "The latest pool response has no usable hashrate. "
+                    + "JETT is withholding a performance assessment.";
+        }
+        if (currentMiners == 0) {
+            return "The latest live pool snapshot reports zero miners. "
+                    + "This is an aggregate pool count, not proof that a "
+                    + "particular device has stopped mining.";
+        }
+
+        String workerEvidence = minersFresh
+                ? " Worker data is also live."
+                : hasMiners
+                        ? " Worker records are retained but stale."
+                        : " Worker data has not yet been verified.";
+
+        return "LIVE OBSERVATION: the pool reports "
+                + formatHashrate(currentHashrate) + " and "
+                + currentMiners + " miners." + workerEvidence
+                + " These are aggregate measurements, not a complete "
+                + "assessment of system health.";
     }
 
     private void fetchStats() {
@@ -1599,14 +1789,16 @@ public final class MainActivity extends FragmentActivity {
                     currentDifficulty = finalDifficulty;
                     lastSnapshotTime = System.currentTimeMillis();
                     hasStats = true;
+                    statsFresh = true;
                     feedMessage = "LIVE";
                     updateMetrics();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    statsFresh = false;
                     if (!hasStats) feedMessage = "FEED UNAVAILABLE";
-                    updateHeader();
+                    updateMetrics();
                 });
             } finally {
                 if (c != null) c.disconnect();
@@ -1678,9 +1870,15 @@ public final class MainActivity extends FragmentActivity {
                     offlineMiners = off;
                     minerRecords = snapshot;
                     hasMiners = true;
+                    minersFresh = true;
                     updateMetrics();
                 });
             } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (!alive || !sessionUnlocked) return;
+                    minersFresh = false;
+                    updateMetrics();
+                });
             } finally {
                 if (c != null) c.disconnect();
                 minersBusy.set(false);
@@ -1719,9 +1917,15 @@ public final class MainActivity extends FragmentActivity {
                     blockImmatureCount = immatureCount;
                     blockMaturedCount = maturedCount;
                     hasBlocks = true;
+                    blocksFresh = true;
                     updateMetrics();
                 });
             } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (!alive || !sessionUnlocked) return;
+                    blocksFresh = false;
+                    updateMetrics();
+                });
             } finally {
                 if (c != null) c.disconnect();
                 blocksBusy.set(false);
