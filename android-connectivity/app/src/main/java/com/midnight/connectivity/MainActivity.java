@@ -28,6 +28,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -224,22 +225,15 @@ public final class MainActivity extends FragmentActivity {
         appRoot.setPadding(dp(28), dp(30), dp(28), dp(30));
         appRoot.setBackgroundColor(BLACK);
 
-        TextView emblem = text("M", WHITE, 54);
-        emblem.setGravity(Gravity.CENTER);
-        emblem.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        emblem.setBackground(round(PANEL_ALT, 30, CYAN));
+        ImageView emblem = new ImageView(this);
+        emblem.setImageResource(R.drawable.midnight_pool_emblem);
+        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        emblem.setContentDescription("Official MIDNIGHT POOL lunar mining emblem");
         LinearLayout.LayoutParams emblemParams =
-                new LinearLayout.LayoutParams(dp(104), dp(104));
-        emblemParams.bottomMargin = dp(25);
+                new LinearLayout.LayoutParams(dp(220), dp(220));
         appRoot.addView(emblem, emblemParams);
 
-        TextView brand = text("MIDNIGHT", WHITE, 27);
-        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        brand.setLetterSpacing(0.18f);
-        brand.setGravity(Gravity.CENTER);
-        appRoot.addView(brand);
-
-        TextView descriptor = text("SECURE DIGITAL ECOSYSTEM", CYAN, 10);
+        TextView descriptor = text("ETHEREUM CLASSIC  •  MAINNET", CYAN, 10);
         descriptor.setGravity(Gravity.CENTER);
         descriptor.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams descriptorParams =
