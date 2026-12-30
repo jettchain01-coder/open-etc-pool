@@ -1538,12 +1538,18 @@ public final class MainActivity extends FragmentActivity {
 
             String response = answerJettLocally(question);
 
-            updated.put(new org.json.JSONObject()
-                    .put("user", true)
-                    .put("message", question));
-            updated.put(new org.json.JSONObject()
-                    .put("user", false)
-                    .put("message", response));
+            try {
+                updated.put(new org.json.JSONObject()
+                        .put("user", true)
+                        .put("message", question));
+                updated.put(new org.json.JSONObject()
+                        .put("user", false)
+                        .put("message", response));
+            } catch (org.json.JSONException e) {
+                android.util.Log.e("MIDNIGHT_JETT",
+                        "Unable to save conversation history", e);
+                return;
+            }
 
             while (updated.length() > 40) {
                 org.json.JSONArray trimmed = new org.json.JSONArray();
