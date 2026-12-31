@@ -1,6 +1,9 @@
 package com.midnight.connectivity;
 
 import androidx.fragment.app.FragmentActivity;
+import com.midnight.connectivity.jett.JettOpenAiCompatibleProvider;
+import com.midnight.connectivity.jett.JettConversationStore;
+import com.midnight.connectivity.jett.JettCore;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 import android.Manifest;
@@ -71,6 +74,9 @@ public final class MainActivity extends FragmentActivity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private final AtomicBoolean jettBusy = new AtomicBoolean(false);
+    private JettCore jettCore;
+
     private final AtomicBoolean statsBusy = new AtomicBoolean(false);
     private final AtomicBoolean minersBusy = new AtomicBoolean(false);
     private final AtomicBoolean blocksBusy = new AtomicBoolean(false);
@@ -1430,21 +1436,152 @@ public final class MainActivity extends FragmentActivity {
         });
     }
 
+    private JettCore getJettCore() {
+        if (jettCore == null) {
+            jettCore = new JettCore(getApplicationContext());
+        }
+        return jettCore;
+    }
+
+    private JettOpenAiCompatibleProvider configureJettProvider() {
+        SharedPreferences settings = getSharedPreferences(
+                "midnight_jett_settings", MODE_PRIVATE);
+
+        JettOpenAiCompatibleProvider provider =
+                new JettOpenAiCompatibleProvider(
+                        settings.getString("endpoint", ""),
+                        settings.getString("model", ""),
+                        "");
+
+        getJettCore().setProvider(provider);
+        return provider;
+    }
+
     private void renderJett() {
-        pageTitle("JETT", "MIDNIGHT INTELLIGENCE  /  CONVERSATIONAL OPERATIONS");
+        pageTitle("JETT", "INDEPENDENT INTELLIGENCE  /  MIDNIGHT");
 
         LinearLayout hero = card();
         hero.addView(text("JETT  /  INTELLIGENCE CORE", MINT, 9));
-        TextView heading = text("Your MIDNIGHT operations companion", WHITE, 20);
+
+        TextView heading = text(
+                "An intelligence beyond the interface", WHITE, 20);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         heading.setPadding(0, dp(8), 0, dp(5));
         hero.addView(heading);
+
         hero.addView(text(
-                "Ask about pool performance, miners, block lifecycle and the evidence currently available to this app.",
+                "A conversational intelligence designed for broad knowledge, "
+                + "clear reasoning and meaningful assistance. MIDNIGHT "
+                + "operations evidence is an additional capability, not "
+                + "the limit of JETT.",
                 MUTED, 11));
         add(hero);
 
+        section("MODEL CONNECTION");
+
+        SharedPreferences settings = getSharedPreferences(
+                "midnight_jett_settings", MODE_PRIVATE);
+
+        LinearLayout configuration = card();
+
+        configuration.addView(text(
+                "OPENAI-COMPATIBLE MODEL SERVER", MINT, 9));
+
+        EditText endpoint = new EditText(this);
+        endpoint.setTextColor(WHITE);
+        endpoint.setHintTextColor(MUTED);
+        endpoint.setTextSize(12);
+        endpoint.setSingleLine(true);
+        endpoint.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        endpoint.setHint("https://your-model-server/v1");
+        endpoint.setText(settings.getString("endpoint", ""));
+        endpoint.setPadding(dp(11), dp(10), dp(11), dp(10));
+        endpoint.setBackground(round(
+                Color.rgb(12, 19, 25), 9,
+                Color.rgb(45, 65, 73)));
+        configuration.addView(endpoint);
+
+        EditText model = new EditText(this);
+        model.setTextColor(WHITE);
+        model.setHintTextColor(MUTED);
+        model.setTextSize(12);
+        model.setSingleLine(true);
+        model.setHint("Model identifier");
+        model.setText(settings.getString("model", ""));
+        model.setPadding(dp(11), dp(10), dp(11), dp(10));
+        model.setBackground(round(
+                Color.rgb(12, 19, 25), 9,
+                Color.rgb(45, 65, 73)));
+
+        LinearLayout.LayoutParams modelParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        modelParams.topMargin = dp(8);
+        configuration.addView(model, modelParams);
+
+        TextView connectionStatus = text(
+                "Checking model configuration...", GOLD, 10);
+        connectionStatus.setPadding(0, dp(10), 0, dp(5));
+        configuration.addView(connectionStatus);
+
+        JettOpenAiCompatibleProvider initialProvider =
+                configureJettProvider();
+
+        connectionStatus.setText(initialProvider.isAvailable()
+                ? "CONFIGURATION VALID  /  CONNECTION NOT YET TESTED"
+                : "MODEL NOT CONFIGURED  /  ENTER SERVER AND MODEL");
+
+        connectionStatus.setTextColor(
+                initialProvider.isAvailable() ? MINT : GOLD);
+
+        TextView save = text("SAVE MODEL CONFIGURATION  →", CYAN, 10);
+        save.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        save.setGravity(Gravity.CENTER);
+        save.setPadding(dp(10), dp(13), dp(10), dp(13));
+        save.setBackground(round(
+                Color.rgb(15, 37, 43), 9,
+                Color.rgb(42, 102, 108)));
+
+        LinearLayout.LayoutParams saveParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        saveParams.topMargin = dp(8);
+        configuration.addView(save, saveParams);
+
+        save.setOnClickListener(v -> {
+            String endpointValue =
+                    endpoint.getText().toString().trim();
+            String modelValue =
+                    model.getText().toString().trim();
+
+            if (endpointValue.isEmpty() || modelValue.isEmpty()) {
+                connectionStatus.setText(
+                        "BOTH SERVER ENDPOINT AND MODEL ARE REQUIRED.");
+                connectionStatus.setTextColor(GOLD);
+                return;
+            }
+
+            settings.edit()
+                    .putString("endpoint", endpointValue)
+                    .putString("model", modelValue)
+                    .apply();
+
+            JettOpenAiCompatibleProvider provider =
+                    configureJettProvider();
+
+            if (provider.isAvailable()) {
+                connectionStatus.setText(
+                        "CONFIGURATION VALID  /  TEST THE CONNECTION BY SENDING A MESSAGE");
+                connectionStatus.setTextColor(MINT);
+            } else {
+                connectionStatus.setText(
+                        "INVALID CONFIGURATION. CHECK HTTPS, HOST AND MODEL.");
+                connectionStatus.setTextColor(GOLD);
+            }
+        });
+
+        add(configuration);
+
         section("CONVERSATION");
+
         LinearLayout conversation = card();
 
         android.widget.ScrollView transcriptScroll =
@@ -1455,50 +1592,43 @@ public final class MainActivity extends FragmentActivity {
         transcript.setOrientation(LinearLayout.VERTICAL);
         transcript.setPadding(0, 0, 0, dp(8));
 
-        android.content.SharedPreferences memory =
-                getSharedPreferences("midnight_jett_conversation", MODE_PRIVATE);
-        org.json.JSONArray history;
-        try {
-            history = new org.json.JSONArray(
-                    memory.getString("history", "[]"));
-        } catch (Exception ignored) {
-            history = new org.json.JSONArray();
-        }
+        java.util.List<JettConversationStore.Message> history =
+                getJettCore().history();
 
-        if (history.length() == 0) {
+        if (history.isEmpty()) {
             transcript.addView(text(
-                    "JETT ONLINE  /  LOCAL EVIDENCE MODE\n\n"
-                    + "Hello. I can interpret the MIDNIGHT data currently "
-                    + "available on this device. Ask me about pool status, "
-                    + "worker activity or block records.",
+                    "JETT  /  READY FOR CONNECTION\n\n"
+                    + "Configure a compatible model server above. "
+                    + "Once connected, you can speak naturally with JETT "
+                    + "about general knowledge, reasoning, technology, "
+                    + "problem-solving and MIDNIGHT.",
                     MINT, 12));
         } else {
-            for (int i = 0; i < history.length(); i++) {
-                org.json.JSONObject item = history.optJSONObject(i);
-                if (item == null) continue;
-                boolean user = item.optBoolean("user", false);
+            for (JettConversationStore.Message item : history) {
                 transcript.addView(text(
-                        (user ? "YOU" : "JETT") + "\n"
-                        + item.optString("message", ""),
-                        user ? CYAN : WHITE, 12));
+                        (item.user ? "YOU" : "JETT")
+                                + "\n" + item.text,
+                        item.user ? CYAN : WHITE, 12));
+
                 View gap = new View(this);
-                gap.setLayoutParams(new LinearLayout.LayoutParams(
-                        1, dp(12)));
+                gap.setLayoutParams(
+                        new LinearLayout.LayoutParams(1, dp(12)));
                 transcript.addView(gap);
             }
         }
 
-        transcriptScroll.addView(transcript,
-                new android.widget.ScrollView.LayoutParams(
-                        -1, -2));
-        conversation.addView(transcriptScroll,
+        transcriptScroll.addView(
+                transcript,
+                new android.widget.ScrollView.LayoutParams(-1, -2));
+
+        conversation.addView(
+                transcriptScroll,
                 new LinearLayout.LayoutParams(-1, dp(260)));
 
-        android.widget.EditText composer =
-                new android.widget.EditText(this);
+        EditText composer = new EditText(this);
         composer.setTextColor(WHITE);
         composer.setHintTextColor(MUTED);
-        composer.setHint("Message JETT...");
+        composer.setHint("Talk to JETT...");
         composer.setTextSize(14);
         composer.setSingleLine(false);
         composer.setMinLines(2);
@@ -1507,6 +1637,7 @@ public final class MainActivity extends FragmentActivity {
         composer.setBackground(round(
                 Color.rgb(12, 19, 25), 11,
                 Color.rgb(45, 65, 73)));
+
         LinearLayout.LayoutParams inputParams =
                 new LinearLayout.LayoutParams(-1, -2);
         inputParams.topMargin = dp(12);
@@ -1514,11 +1645,12 @@ public final class MainActivity extends FragmentActivity {
 
         TextView send = text("SEND MESSAGE  →", CYAN, 11);
         send.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        send.setGravity(android.view.Gravity.CENTER);
+        send.setGravity(Gravity.CENTER);
         send.setPadding(dp(12), dp(15), dp(12), dp(15));
         send.setBackground(round(
                 Color.rgb(15, 37, 43), 10,
                 Color.rgb(42, 102, 108)));
+
         LinearLayout.LayoutParams sendParams =
                 new LinearLayout.LayoutParams(-1, -2);
         sendParams.topMargin = dp(9);
@@ -1526,72 +1658,154 @@ public final class MainActivity extends FragmentActivity {
 
         send.setOnClickListener(v -> {
             String question = composer.getText().toString().trim();
+
             if (question.isEmpty()) return;
 
-            org.json.JSONArray updated;
-            try {
-                updated = new org.json.JSONArray(
-                        memory.getString("history", "[]"));
-            } catch (Exception ignored) {
-                updated = new org.json.JSONArray();
-            }
-
-            String response = answerJettLocally(question);
-
-            try {
-                updated.put(new org.json.JSONObject()
-                        .put("user", true)
-                        .put("message", question));
-                updated.put(new org.json.JSONObject()
-                        .put("user", false)
-                        .put("message", response));
-            } catch (org.json.JSONException e) {
-                android.util.Log.e("MIDNIGHT_JETT",
-                        "Unable to save conversation history", e);
+            if (!jettBusy.compareAndSet(false, true)) {
+                connectionStatus.setText(
+                        "JETT IS STILL PROCESSING THE PREVIOUS MESSAGE.");
+                connectionStatus.setTextColor(GOLD);
                 return;
             }
 
-            while (updated.length() > 40) {
-                org.json.JSONArray trimmed = new org.json.JSONArray();
-                for (int i = 2; i < updated.length(); i++) {
-                    trimmed.put(updated.opt(i));
-                }
-                updated = trimmed;
+            JettOpenAiCompatibleProvider provider =
+                    configureJettProvider();
+
+            if (!provider.isAvailable()) {
+                jettBusy.set(false);
+                connectionStatus.setText(
+                        "JETT IS NOT CONNECTED. CONFIGURE A VALID MODEL SERVER FIRST.");
+                connectionStatus.setTextColor(GOLD);
+                return;
             }
 
-            memory.edit().putString("history", updated.toString()).apply();
-            renderPage();
+            composer.setEnabled(false);
+            send.setText("JETT IS THINKING...");
+            connectionStatus.setText(
+                    "MODEL REQUEST IN PROGRESS...");
+            connectionStatus.setTextColor(CYAN);
+
+            JettCore core = getJettCore();
+
+            try {
+                io.execute(() -> {
+                    String response = null;
+                    String failure = null;
+
+                    try {
+                        response = core.converse(question);
+                    } catch (Exception e) {
+                        failure = e.getMessage();
+                        if (failure == null || failure.trim().isEmpty()) {
+                            failure = e.getClass().getSimpleName();
+                        }
+                    }
+
+                    final String answer = response;
+                    final String error = failure;
+
+                    handler.post(() -> {
+                        jettBusy.set(false);
+
+                        if (!alive) return;
+
+                        composer.setEnabled(true);
+                        send.setText("SEND MESSAGE  →");
+
+                        if (error != null) {
+                            connectionStatus.setText(
+                                    "MODEL REQUEST FAILED: " + error);
+                            connectionStatus.setTextColor(GOLD);
+                            return;
+                        }
+
+                        composer.setText("");
+                        connectionStatus.setText(
+                                "JETT RESPONSE RECEIVED  /  CONVERSATION SAVED");
+                        connectionStatus.setTextColor(MINT);
+
+                        if (conversation.getParent() != null) {
+                            transcript.addView(text(
+                                    "YOU\n" + question, CYAN, 12));
+
+                            View gap = new View(this);
+                            gap.setLayoutParams(
+                                    new LinearLayout.LayoutParams(
+                                            1, dp(12)));
+                            transcript.addView(gap);
+
+                            transcript.addView(text(
+                                    "JETT\n" + answer, WHITE, 12));
+
+                            transcriptScroll.post(() ->
+                                    transcriptScroll.fullScroll(
+                                            View.FOCUS_DOWN));
+                        }
+                    });
+                });
+            } catch (RuntimeException e) {
+                jettBusy.set(false);
+                composer.setEnabled(true);
+                send.setText("SEND MESSAGE  →");
+                connectionStatus.setText(
+                        "REQUEST COULD NOT BE STARTED.");
+                connectionStatus.setTextColor(GOLD);
+            }
         });
 
         add(conversation);
 
-        TextView clear = text("CLEAR CONVERSATION HISTORY", MUTED, 9);
-        clear.setGravity(android.view.Gravity.RIGHT);
+        TextView clear = text(
+                "CLEAR CONVERSATION HISTORY", MUTED, 9);
+        clear.setGravity(Gravity.RIGHT);
         clear.setPadding(0, dp(10), 0, dp(5));
+
         clear.setOnClickListener(v -> {
-            memory.edit().remove("history").apply();
-            renderPage();
+            if (jettBusy.get()) {
+                connectionStatus.setText(
+                        "WAIT FOR THE CURRENT MESSAGE TO FINISH.");
+                connectionStatus.setTextColor(GOLD);
+                return;
+            }
+
+            if (getJettCore().clearConversation()) {
+                renderPage();
+            } else {
+                connectionStatus.setText(
+                        "COULD NOT CLEAR CONVERSATION HISTORY.");
+                connectionStatus.setTextColor(GOLD);
+            }
         });
+
         add(clear);
 
-        section("EVIDENCE CONNECTION");
+        section("MIDNIGHT EVIDENCE CONNECTION");
+
         LinearLayout evidence = card();
+
         evidence.addView(text(
                 "POOL  /  " + evidenceState(statsFresh, hasStats),
                 statsFresh ? MINT : GOLD, 10));
+
         evidence.addView(text(
                 "WORKERS  /  " + evidenceState(minersFresh, hasMiners),
                 minersFresh ? MINT : GOLD, 10));
+
         evidence.addView(text(
                 "BLOCKS  /  " + evidenceState(blocksFresh, hasBlocks),
                 blocksFresh ? MINT : GOLD, 10));
+
         add(evidence);
 
         section("INTELLIGENCE BOUNDARY");
+
         add(text(
-                "This version answers from local application evidence. "
-                + "It does not claim external model reasoning or control "
-                + "miners, sign transactions or move funds.",
+                "JETT uses the configured model for conversation. "
+                + "MIDNIGHT evidence displayed above is supplied by "
+                + "the application and is not automatically verified "
+                + "by the model. Model access does not itself provide "
+                + "live web research or authority to control miners, "
+                + "sign transactions or move funds.",
                 MUTED, 10));
 
         addRefreshButton();
