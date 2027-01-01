@@ -2677,18 +2677,22 @@ public final class MainActivity extends FragmentActivity {
                 }
 
                 try {
-                    int languageResult =
-                            engine.setLanguage(Locale.getDefault());
-
-                    if (languageResult == TextToSpeech.LANG_MISSING_DATA
-                            || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine.setLanguage(Locale.US);
-                    }
-
                     android.content.SharedPreferences prefs =
                             getSharedPreferences(
                                     "midnight_jett_voice",
                                     Context.MODE_PRIVATE);
+
+                    String preferredTag = prefs.getString(
+                            "language_tag",
+                            Locale.getDefault().toLanguageTag());
+                    Locale preferredLocale = Locale.forLanguageTag(preferredTag);
+
+                    int languageResult = engine.setLanguage(preferredLocale);
+
+                    if (languageResult == TextToSpeech.LANG_MISSING_DATA
+                            || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.getDefault());
+                    }
 
                     engine.setSpeechRate(
                             prefs.getFloat("speech_rate", 1.0f));
@@ -2770,59 +2774,232 @@ public final class MainActivity extends FragmentActivity {
         setJettVoiceStatus("AUDIO STOPPED.", GOLD);
     }
 
+
+    private String jettLanguageName(Locale locale) {
+        String name = locale.getDisplayName(locale);
+        if (name == null || name.trim().isEmpty()) {
+            name = locale.getDisplayName(Locale.ENGLISH);
+        }
+        return name == null || name.trim().isEmpty()
+                ? locale.toLanguageTag()
+                : name;
+    }
+
     private void showJettVoices() {
         ensureJettTts();
 
         if (!jettTtsReady || jettTts == null) {
-            setJettVoiceStatus(
-                    "VOICE LIST WILL BE AVAILABLE WHEN SPEECH INITIALIZES.",
-                    CYAN);
+            setJettVoiceStatus("INITIALIZING LANGUAGE CENTRE...", CYAN);
             return;
         }
 
-        java.util.Set<Voice> available = jettTts.getVoices();
-        if (available == null || available.isEmpty()) {
+        java.util.LinkedHashMap<String, Locale> catalogue =
+                new java.util.LinkedHashMap<>();
+
+        java.util.Set<Locale> installed = jettTts.getAvailableLanguages();
+        if (installed != null) {
+            for (Locale locale : installed) {
+                if (locale != null && !locale.getLanguage().isEmpty()) {
+                    catalogue.put(locale.toLanguageTag(), locale);
+                }
+            }
+        }
+
+        java.util.Set<Voice> availableVoices = jettTts.getVoices();
+        if (availableVoices != null) {
+            for (Voice voice : availableVoices) {
+                Locale locale = voice.getLocale();
+                if (locale != null && !locale.getLanguage().isEmpty()) {
+                    catalogue.put(locale.toLanguageTag(), locale);
+                }
+            }
+        }
+
+        Locale deviceLocale = Locale.getDefault();
+        if (!deviceLocale.getLanguage().isEmpty()) {
+            catalogue.putIfAbsent(deviceLocale.toLanguageTag(), deviceLocale);
+        }
+
+        ArrayList<Locale> languages =
+                new ArrayList<>(catalogue.values());
+
+        languages.sort((a, b) ->
+                jettLanguageName(a).compareToIgnoreCase(jettLanguageName(b)));
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(12), dp(16), dp(8));
+
+        TextView intro = text(
+                "SEARCH AND SELECT THE LANGUAGE JETT SHOULD SPEAK.",
+                MUTED, 10);
+        panel.addView(intro);
+
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setTextColor(WHITE);
+        search.setHintTextColor(MUTED);
+        search.setHint("Search languages...");
+        search.setTextSize(13);
+        panel.addView(search);
+
+        android.widget.ListView list = new android.widget.ListView(this);
+        panel.addView(list, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(350)));
+
+        ArrayList<Locale> visibleLocales = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+
+        android.widget.ArrayAdapter<String> adapter =
+                new android.widget.ArrayAdapter<>(
+                        this,
+                        android.R.layout.simple_list_item_1,
+                        labels);
+
+        list.setAdapter(adapter);
+
+        Runnable filterLanguages = () -> {
+            String query = search.getText().toString()
+                    .trim().toLowerCase(Locale.ROOT);
+
+            visibleLocales.clear();
+            adapter.clear();
+
+            for (Locale locale : languages) {
+                String nativeName = jettLanguageName(locale);
+                String englishName = locale.getDisplayName(Locale.ENGLISH);
+                String tag = locale.toLanguageTag();
+
+                String searchable = (nativeName + " "
+                        + englishName + " " + tag)
+                        .toLowerCase(Locale.ROOT);
+
+                if (query.isEmpty() || searchable.contains(query)) {
+                    visibleLocales.add(locale);
+                    adapter.add(nativeName + "   /   " + tag);
+                }
+            }
+
+            adapter.notifyDataSetChanged();
+        };
+
+        filterLanguages.run();
+
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(
+                    CharSequence value, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(
+                    CharSequence value, int start, int before, int count) {
+                filterLanguages.run();
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable value) {}
+        });
+
+        android.app.AlertDialog dialog =
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("JETT  /  LANGUAGE CENTRE")
+                        .setView(panel)
+                        .setNegativeButton("CLOSE", null)
+                        .create();
+
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= visibleLocales.size()) return;
+
+            Locale selected = visibleLocales.get(position);
+            int result = jettTts.setLanguage(selected);
+
+            if (result == TextToSpeech.LANG_MISSING_DATA
+                    || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                setJettVoiceStatus(
+                        "LANGUAGE DATA UNAVAILABLE. INSTALL IT IN ANDROID TTS SETTINGS.",
+                        GOLD);
+                return;
+            }
+
+            getSharedPreferences(
+                    "midnight_jett_voice", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("language_tag", selected.toLanguageTag())
+                    .remove("voice_id")
+                    .apply();
+
+            dialog.dismiss();
             setJettVoiceStatus(
-                    "NO ADDITIONAL INSTALLED VOICES FOUND.",
+                    "LANGUAGE SELECTED  /  " + jettLanguageName(selected),
+                    MINT);
+            showJettVoicesForLanguage(selected);
+        });
+
+        dialog.show();
+    }
+
+    private void showJettVoicesForLanguage(Locale locale) {
+        if (jettTts == null || !jettTtsReady) return;
+
+        ArrayList<Voice> matching = new ArrayList<>();
+        java.util.Set<Voice> available = jettTts.getVoices();
+
+        if (available != null) {
+            for (Voice voice : available) {
+                if (voice.getLocale().getLanguage()
+                        .equalsIgnoreCase(locale.getLanguage())) {
+                    matching.add(voice);
+                }
+            }
+        }
+
+        matching.sort((a, b) ->
+                a.getName().compareToIgnoreCase(b.getName()));
+
+        if (matching.isEmpty()) {
+            setJettVoiceStatus(
+                    "NO INSTALLED VOICE FOR " + jettLanguageName(locale)
+                            + ". INSTALL MORE ANDROID TTS DATA.",
                     GOLD);
             return;
         }
 
-        ArrayList<Voice> voices = new ArrayList<>(available);
-        voices.sort((a, b) ->
-                a.getName().compareToIgnoreCase(b.getName()));
-
-        String[] labels = new String[voices.size()];
-        for (int i = 0; i < voices.size(); i++) {
-            Voice voice = voices.get(i);
-            labels[i] = voice.getName()
-                    + "  /  " + voice.getLocale().toLanguageTag();
+        String[] labels = new String[matching.size()];
+        for (int i = 0; i < matching.size(); i++) {
+            labels[i] = "VOICE " + (i + 1) + "  /  "
+                    + jettLanguageName(matching.get(i).getLocale());
         }
 
         new android.app.AlertDialog.Builder(this)
                 .setTitle("JETT  /  SELECT VOICE")
                 .setItems(labels, (dialog, which) -> {
-                    Voice selected = voices.get(which);
+                    Voice selected = matching.get(which);
                     int result = jettTts.setVoice(selected);
 
                     if (result == TextToSpeech.SUCCESS) {
                         getSharedPreferences(
-                                "midnight_jett_voice",
-                                Context.MODE_PRIVATE)
+                                "midnight_jett_voice", Context.MODE_PRIVATE)
                                 .edit()
+                                .putString("language_tag", locale.toLanguageTag())
                                 .putString("voice_id", selected.getName())
                                 .apply();
 
                         setJettVoiceStatus(
-                                "VOICE SELECTED  /  " + selected.getName(),
+                                "ACTIVE  /  " + jettLanguageName(locale)
+                                        + "  /  VOICE " + (which + 1),
                                 MINT);
+
+                        jettTts.speak(
+                                "Hello. This is your selected JETT voice.",
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                "JETT-VOICE-PREVIEW");
                     } else {
                         setJettVoiceStatus(
-                                "THIS VOICE COULD NOT BE ACTIVATED.",
-                                GOLD);
+                                "VOICE COULD NOT BE ACTIVATED.", GOLD);
                     }
                 })
-                .setNegativeButton("CLOSE", null)
+                .setNegativeButton("BACK", (dialog, which) -> showJettVoices())
                 .show();
     }
 
@@ -2963,7 +3140,10 @@ public final class MainActivity extends FragmentActivity {
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE,
-                Locale.getDefault().toLanguageTag());
+                getSharedPreferences(
+                        "midnight_jett_voice", Context.MODE_PRIVATE)
+                        .getString("language_tag",
+                                Locale.getDefault().toLanguageTag()));
         intent.putExtra(
                 RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(
