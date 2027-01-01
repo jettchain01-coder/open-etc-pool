@@ -23,6 +23,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.view.Gravity;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -49,6 +54,7 @@ import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -76,6 +82,16 @@ public final class MainActivity extends FragmentActivity {
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final AtomicBoolean jettBusy = new AtomicBoolean(false);
     private JettCore jettCore;
+
+    // JETT native voice intelligence.
+    private TextToSpeech jettTts;
+    private SpeechRecognizer jettRecognizer;
+    private EditText jettComposer;
+    private TextView jettVoiceStatus;
+    private TextView jettAutoSpeakControl;
+    private String jettLastAnswer = "";
+    private String jettPendingSpeech = "";
+    private boolean jettTtsReady = false;
 
     private final AtomicBoolean statsBusy = new AtomicBoolean(false);
     private final AtomicBoolean minersBusy = new AtomicBoolean(false);
@@ -1174,6 +1190,18 @@ public final class MainActivity extends FragmentActivity {
     public void onRequestPermissionsResult(
             int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+        if (requestCode == 7303) {
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startJettListening();
+            } else {
+                setJettVoiceStatus(
+                        "MICROPHONE PERMISSION DENIED.", GOLD);
+            }
+            return;
+        }
+
         if (requestCode != DEVICE_MINER_NOTIFICATION_PERMISSION) return;
 
         if (grantResults.length > 0
@@ -1625,7 +1653,77 @@ public final class MainActivity extends FragmentActivity {
                 transcriptScroll,
                 new LinearLayout.LayoutParams(-1, dp(260)));
 
+        LinearLayout voiceControls = new LinearLayout(this);
+        voiceControls.setOrientation(LinearLayout.HORIZONTAL);
+        voiceControls.setGravity(Gravity.CENTER);
+        voiceControls.setPadding(0, dp(10), 0, dp(4));
+
+        String[] voiceLabels = {"MIC", "STOP", "REPLAY", "VOICE"};
+        Runnable[] voiceActions = {
+                () -> startJettListening(),
+                () -> stopJettAudio(),
+                () -> {
+                    if (!jettLastAnswer.isEmpty()) {
+                        speakJett(jettLastAnswer, true);
+                    } else {
+                        setJettVoiceStatus(
+                                "NO JETT RESPONSE TO REPLAY YET.", GOLD);
+                    }
+                },
+                () -> showJettVoices()
+        };
+
+        for (int i = 0; i < voiceLabels.length; i++) {
+            TextView control = jettVoiceButton(
+                    voiceLabels[i], voiceActions[i]);
+            LinearLayout.LayoutParams controlParams =
+                    new LinearLayout.LayoutParams(0, -2, 1f);
+            controlParams.setMargins(dp(2), 0, dp(2), 0);
+            voiceControls.addView(control, controlParams);
+        }
+
+        conversation.addView(voiceControls);
+
+        LinearLayout speechSettings = new LinearLayout(this);
+        speechSettings.setOrientation(LinearLayout.HORIZONTAL);
+        speechSettings.setGravity(Gravity.CENTER_VERTICAL);
+
+        jettAutoSpeakControl = jettVoiceButton(
+                "AUTO SPEAK: ON", () -> {
+                    android.content.SharedPreferences prefs =
+                            getSharedPreferences(
+                                    "midnight_jett_voice",
+                                    Context.MODE_PRIVATE);
+                    boolean enabled = !prefs.getBoolean(
+                            "auto_speak", true);
+                    prefs.edit().putBoolean("auto_speak", enabled).apply();
+                    updateJettAutoSpeakLabel();
+                    setJettVoiceStatus(
+                            enabled ? "AUTOMATIC SPEECH ENABLED."
+                                    : "AUTOMATIC SPEECH DISABLED.",
+                            enabled ? MINT : GOLD);
+                });
+
+        TextView speechSettingsButton = jettVoiceButton(
+                "SPEECH SETTINGS", () -> showJettSpeechSettings());
+
+        speechSettings.addView(
+                jettAutoSpeakControl,
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        speechSettings.addView(
+                speechSettingsButton,
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        conversation.addView(speechSettings);
+
+        jettVoiceStatus = text(
+                "JETT VOICE SYSTEM  /  READY",
+                MUTED, 9);
+        jettVoiceStatus.setPadding(dp(4), dp(7), dp(4), dp(7));
+        conversation.addView(jettVoiceStatus);
+        updateJettAutoSpeakLabel();
+
         EditText composer = new EditText(this);
+        jettComposer = composer;
         composer.setTextColor(WHITE);
         composer.setHintTextColor(MUTED);
         composer.setHint("Talk to JETT...");
@@ -1740,6 +1838,11 @@ public final class MainActivity extends FragmentActivity {
                             transcriptScroll.post(() ->
                                     transcriptScroll.fullScroll(
                                             View.FOCUS_DOWN));
+                        }
+
+                        jettLastAnswer = answer == null ? "" : answer.trim();
+                        if (!jettLastAnswer.isEmpty()) {
+                            speakJett(jettLastAnswer, false);
                         }
                     });
                 });
@@ -2521,9 +2624,380 @@ public final class MainActivity extends FragmentActivity {
                 .format(new java.util.Date(millis));
     }
 
+
+    private TextView jettVoiceButton(String label, Runnable action) {
+        TextView control = text(label, CYAN, 9);
+        control.setGravity(Gravity.CENTER);
+        control.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        control.setPadding(dp(5), dp(13), dp(5), dp(13));
+        control.setBackground(round(
+                Color.rgb(13, 30, 36), 9,
+                Color.rgb(42, 83, 91)));
+        control.setOnClickListener(v -> action.run());
+        return control;
+    }
+
+    private void updateJettAutoSpeakLabel() {
+        if (jettAutoSpeakControl == null) return;
+        boolean enabled = getSharedPreferences(
+                "midnight_jett_voice", Context.MODE_PRIVATE)
+                .getBoolean("auto_speak", true);
+        jettAutoSpeakControl.setText(
+                enabled ? "AUTO SPEAK: ON" : "AUTO SPEAK: OFF");
+        jettAutoSpeakControl.setTextColor(enabled ? MINT : GOLD);
+    }
+
+    private void setJettVoiceStatus(String message, int color) {
+        if (jettVoiceStatus != null) {
+            jettVoiceStatus.setText(message);
+            jettVoiceStatus.setTextColor(color);
+        }
+    }
+
+    private void ensureJettTts() {
+        if (jettTts != null) return;
+
+        setJettVoiceStatus("INITIALIZING SPEECH ENGINE...", CYAN);
+
+        try {
+            jettTts = new TextToSpeech(
+                    getApplicationContext(), status -> {
+                TextToSpeech engine = jettTts;
+
+                if (status != TextToSpeech.SUCCESS || engine == null) {
+                    jettTtsReady = false;
+                    if (engine != null) {
+                        engine.shutdown();
+                        jettTts = null;
+                    }
+                    setJettVoiceStatus(
+                            "SPEECH ENGINE UNAVAILABLE. CHECK ANDROID TTS.",
+                            GOLD);
+                    return;
+                }
+
+                try {
+                    int languageResult =
+                            engine.setLanguage(Locale.getDefault());
+
+                    if (languageResult == TextToSpeech.LANG_MISSING_DATA
+                            || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.US);
+                    }
+
+                    android.content.SharedPreferences prefs =
+                            getSharedPreferences(
+                                    "midnight_jett_voice",
+                                    Context.MODE_PRIVATE);
+
+                    engine.setSpeechRate(
+                            prefs.getFloat("speech_rate", 1.0f));
+                    engine.setPitch(
+                            prefs.getFloat("speech_pitch", 1.0f));
+
+                    String voiceId = prefs.getString("voice_id", "");
+                    if (!voiceId.isEmpty() && engine.getVoices() != null) {
+                        for (Voice voice : engine.getVoices()) {
+                            if (voiceId.equals(voice.getName())) {
+                                engine.setVoice(voice);
+                                break;
+                            }
+                        }
+                    }
+
+                    jettTtsReady = true;
+                    setJettVoiceStatus(
+                            "JETT SPEECH ENGINE  /  ONLINE", MINT);
+
+                    if (!jettPendingSpeech.isEmpty()) {
+                        String pending = jettPendingSpeech;
+                        jettPendingSpeech = "";
+                        speakJett(pending, true);
+                    }
+                } catch (RuntimeException error) {
+                    jettTtsReady = false;
+                    engine.shutdown();
+                    if (jettTts == engine) jettTts = null;
+                    setJettVoiceStatus(
+                            "SPEECH INITIALIZATION FAILED. TRY AGAIN.",
+                            GOLD);
+                }
+            });
+        } catch (RuntimeException error) {
+            jettTts = null;
+            jettTtsReady = false;
+            setJettVoiceStatus(
+                    "ANDROID SPEECH ENGINE COULD NOT START.",
+                    GOLD);
+        }
+    }
+
+    private void speakJett(String message, boolean force) {
+        if (message == null || message.trim().isEmpty()) return;
+
+        jettLastAnswer = message.trim();
+
+        boolean autoSpeak = getSharedPreferences(
+                "midnight_jett_voice", Context.MODE_PRIVATE)
+                .getBoolean("auto_speak", true);
+
+        if (!force && !autoSpeak) return;
+
+        ensureJettTts();
+
+        if (!jettTtsReady || jettTts == null) {
+            jettPendingSpeech = message.trim();
+            return;
+        }
+
+        jettTts.speak(
+                message.trim(),
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "JETT-" + System.currentTimeMillis());
+
+        setJettVoiceStatus("JETT IS SPEAKING...", MINT);
+    }
+
+    private void stopJettAudio() {
+        if (jettTts != null) {
+            jettTts.stop();
+        }
+        if (jettRecognizer != null) {
+            jettRecognizer.cancel();
+        }
+        jettPendingSpeech = "";
+        setJettVoiceStatus("AUDIO STOPPED.", GOLD);
+    }
+
+    private void showJettVoices() {
+        ensureJettTts();
+
+        if (!jettTtsReady || jettTts == null) {
+            setJettVoiceStatus(
+                    "VOICE LIST WILL BE AVAILABLE WHEN SPEECH INITIALIZES.",
+                    CYAN);
+            return;
+        }
+
+        java.util.Set<Voice> available = jettTts.getVoices();
+        if (available == null || available.isEmpty()) {
+            setJettVoiceStatus(
+                    "NO ADDITIONAL INSTALLED VOICES FOUND.",
+                    GOLD);
+            return;
+        }
+
+        ArrayList<Voice> voices = new ArrayList<>(available);
+        voices.sort((a, b) ->
+                a.getName().compareToIgnoreCase(b.getName()));
+
+        String[] labels = new String[voices.size()];
+        for (int i = 0; i < voices.size(); i++) {
+            Voice voice = voices.get(i);
+            labels[i] = voice.getName()
+                    + "  /  " + voice.getLocale().toLanguageTag();
+        }
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("JETT  /  SELECT VOICE")
+                .setItems(labels, (dialog, which) -> {
+                    Voice selected = voices.get(which);
+                    int result = jettTts.setVoice(selected);
+
+                    if (result == TextToSpeech.SUCCESS) {
+                        getSharedPreferences(
+                                "midnight_jett_voice",
+                                Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("voice_id", selected.getName())
+                                .apply();
+
+                        setJettVoiceStatus(
+                                "VOICE SELECTED  /  " + selected.getName(),
+                                MINT);
+                    } else {
+                        setJettVoiceStatus(
+                                "THIS VOICE COULD NOT BE ACTIVATED.",
+                                GOLD);
+                    }
+                })
+                .setNegativeButton("CLOSE", null)
+                .show();
+    }
+
+    private void showJettSpeechSettings() {
+        ensureJettTts();
+
+        android.content.SharedPreferences prefs =
+                getSharedPreferences(
+                        "midnight_jett_voice",
+                        Context.MODE_PRIVATE);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        TextView speedLabel = text("SPEAKING SPEED", WHITE, 11);
+        panel.addView(speedLabel);
+
+        android.widget.SeekBar speed = new android.widget.SeekBar(this);
+        speed.setMax(15);
+        speed.setProgress(Math.max(0, Math.min(15,
+                Math.round((prefs.getFloat("speech_rate", 1.0f) - 0.5f)
+                        * 10f))));
+        panel.addView(speed);
+
+        TextView pitchLabel = text("VOICE PITCH", WHITE, 11);
+        pitchLabel.setPadding(0, dp(12), 0, 0);
+        panel.addView(pitchLabel);
+
+        android.widget.SeekBar pitch = new android.widget.SeekBar(this);
+        pitch.setMax(15);
+        pitch.setProgress(Math.max(0, Math.min(15,
+                Math.round((prefs.getFloat("speech_pitch", 1.0f) - 0.5f)
+                        * 10f))));
+        panel.addView(pitch);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("JETT  /  SPEECH PROFILE")
+                .setView(panel)
+                .setNegativeButton("CANCEL", null)
+                .setPositiveButton("SAVE", (dialog, which) -> {
+                    float rate = 0.5f + speed.getProgress() / 10f;
+                    float tone = 0.5f + pitch.getProgress() / 10f;
+
+                    prefs.edit()
+                            .putFloat("speech_rate", rate)
+                            .putFloat("speech_pitch", tone)
+                            .apply();
+
+                    if (jettTts != null && jettTtsReady) {
+                        jettTts.setSpeechRate(rate);
+                        jettTts.setPitch(tone);
+                    }
+
+                    setJettVoiceStatus(
+                            "SPEECH PROFILE SAVED.", MINT);
+                })
+                .show();
+    }
+
+    private void startJettListening() {
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            setJettVoiceStatus(
+                    "MICROPHONE PERMISSION REQUIRED. ALLOW ACCESS TO START LISTENING.",
+                    GOLD);
+            requestPermissions(
+                    new String[]{Manifest.permission.RECORD_AUDIO},
+                    7303);
+            return;
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setJettVoiceStatus(
+                    "NO ANDROID SPEECH RECOGNITION SERVICE IS AVAILABLE.",
+                    GOLD);
+            return;
+        }
+
+        if (jettRecognizer != null) {
+            jettRecognizer.destroy();
+            jettRecognizer = null;
+        }
+
+        try {
+            jettRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            jettRecognizer.setRecognitionListener(
+                new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                setJettVoiceStatus("JETT IS LISTENING...", MINT);
+            }
+
+            @Override public void onBeginningOfSpeech() {
+                setJettVoiceStatus("VOICE DETECTED  /  LISTENING", MINT);
+            }
+
+            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+
+            @Override public void onEndOfSpeech() {
+                setJettVoiceStatus("PROCESSING YOUR VOICE...", CYAN);
+            }
+
+            @Override public void onError(int error) {
+                setJettVoiceStatus(
+                        "VOICE INPUT INTERRUPTED  /  CODE " + error,
+                        GOLD);
+            }
+
+            @Override public void onResults(Bundle results) {
+                ArrayList<String> matches = results.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+
+                if (matches != null && !matches.isEmpty()
+                        && jettComposer != null) {
+                    jettComposer.setText(matches.get(0));
+                    jettComposer.setSelection(
+                            jettComposer.getText().length());
+                    setJettVoiceStatus(
+                            "VOICE CAPTURED  /  REVIEW AND SEND",
+                            MINT);
+                } else {
+                    setJettVoiceStatus(
+                            "NO CLEAR SPEECH WAS DETECTED. TRY AGAIN.",
+                            GOLD);
+                }
+            }
+
+            @Override public void onPartialResults(Bundle partialResults) {}
+            @Override public void onEvent(int eventType, Bundle params) {}
+        });
+
+        Intent intent = new Intent(
+                RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                Locale.getDefault().toLanguageTag());
+        intent.putExtra(
+                RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(
+                RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+
+            setJettVoiceStatus("OPENING MICROPHONE...", CYAN);
+            jettRecognizer.startListening(intent);
+        } catch (RuntimeException error) {
+            if (jettRecognizer != null) {
+                try {
+                    jettRecognizer.destroy();
+                } catch (RuntimeException ignored) {}
+                jettRecognizer = null;
+            }
+            setJettVoiceStatus(
+                    "MICROPHONE SERVICE FAILED TO START. TRY AGAIN.",
+                    GOLD);
+        }
+    }
+
     @Override protected void onDestroy() {
         alive = false;
         sessionUnlocked = false;
+
+        if (jettRecognizer != null) {
+            jettRecognizer.cancel();
+            jettRecognizer.destroy();
+            jettRecognizer = null;
+        }
+        if (jettTts != null) {
+            jettTts.stop();
+            jettTts.shutdown();
+            jettTts = null;
+        }
         handler.removeCallbacks(poll);
         unregisterNetworkMonitor();
         io.shutdownNow();
