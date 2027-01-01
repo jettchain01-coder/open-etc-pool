@@ -8,7 +8,8 @@ public enum MidnightEnvironment {
     COMMAND("COMMAND", "HOME"),
     OPERATIONS("OPERATIONS", "MINING"),
     ECOSYSTEM("ECOSYSTEM", "WALLET"),
-    JETT("JETT", "JETT");
+    JETT("JETT", "JETT"),
+    SETTINGS("SETTINGS", "SETTINGS");
 
     private final String title;
     private final String defaultPage;
@@ -38,6 +39,8 @@ public enum MidnightEnvironment {
                 return ECOSYSTEM;
             case "JETT":
                 return JETT;
+            case "SETTINGS":
+                return SETTINGS;
             case "HOME":
             default:
                 return COMMAND;

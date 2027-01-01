@@ -75,7 +75,7 @@ public final class MainActivity extends FragmentActivity {
     private static final int MINT = Color.rgb(111, 225, 184);
     private static final int GOLD = Color.rgb(211, 184, 133);
     private static final String API = "https://midnightetc.pages.dev/api/";
-    private static final String[] NAV_KEYS = {"COMMAND", "OPERATIONS", "ECOSYSTEM", "JETT"};
+    private static final String[] NAV_KEYS = {"COMMAND", "OPERATIONS", "ECOSYSTEM", "JETT", "SETTINGS"};
     private static final long POLL_MS = 15000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -569,7 +569,7 @@ public final class MainActivity extends FragmentActivity {
         nav.setBackground(round(PANEL, 18));
         String[][] items = {
                 {"COMMAND", "⌂"}, {"OPERATIONS", "◈"},
-                {"ECOSYSTEM", "◇"}, {"JETT", "✳"}
+                {"ECOSYSTEM", "◇"}, {"JETT", "✳"}, {"SETTINGS", "⚙"}
         };
         for (String[] item : items) {
             final String key = item[0];
@@ -639,6 +639,7 @@ public final class MainActivity extends FragmentActivity {
             case "NETWORK": renderNetwork(); break;
             case "WALLET": renderWallet(); break;
             case "JETT": renderJett(); break;
+            case "SETTINGS": renderSettings(); break;
             default: renderHome(); break;
         }
         updateHeader();
@@ -1493,6 +1494,189 @@ public final class MainActivity extends FragmentActivity {
         return provider;
     }
 
+
+    private void renderSettings() {
+        pageTitle("SETTINGS", "MIDNIGHT  /  PLATFORM CONFIGURATION");
+
+        LinearLayout identity = card();
+        identity.addView(text("MIDNIGHT PLATFORM", MINT, 9));
+        TextView identityTitle = text(
+                "Your command environment", WHITE, 18);
+        identityTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        identityTitle.setPadding(0, dp(7), 0, dp(5));
+        identity.addView(identityTitle);
+        identity.addView(text(
+                "Manage intelligence, account access and application preferences "
+                + "from one dedicated control centre.",
+                MUTED, 11));
+        add(identity);
+
+        section("JETT  /  MODEL CONNECTION");
+
+        SharedPreferences modelPrefs = getSharedPreferences(
+                "midnight_jett_settings", MODE_PRIVATE);
+
+        LinearLayout modelCard = card();
+        modelCard.addView(text("OPENAI-COMPATIBLE SERVER ENDPOINT", MINT, 9));
+
+        EditText endpoint = new EditText(this);
+        endpoint.setTextColor(WHITE);
+        endpoint.setHintTextColor(MUTED);
+        endpoint.setTextSize(12);
+        endpoint.setSingleLine(true);
+        endpoint.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        endpoint.setHint("https://your-model-server/v1");
+        endpoint.setText(modelPrefs.getString(
+                "endpoint", "http://localhost:9931/v1"));
+        endpoint.setPadding(dp(11), dp(10), dp(11), dp(10));
+        endpoint.setBackground(round(
+                Color.rgb(12, 19, 25), 9, Color.rgb(45, 65, 73)));
+        modelCard.addView(endpoint);
+
+        TextView modelLabel = text("MODEL IDENTIFIER", MINT, 9);
+        modelLabel.setPadding(0, dp(12), 0, dp(7));
+        modelCard.addView(modelLabel);
+
+        EditText model = new EditText(this);
+        model.setTextColor(WHITE);
+        model.setHintTextColor(MUTED);
+        model.setTextSize(12);
+        model.setSingleLine(true);
+        model.setHint("Model identifier");
+        model.setText(modelPrefs.getString("model", "Qwen3-0.6B"));
+        model.setPadding(dp(11), dp(10), dp(11), dp(10));
+        model.setBackground(round(
+                Color.rgb(12, 19, 25), 9, Color.rgb(45, 65, 73)));
+        modelCard.addView(model);
+
+        TextView modelStatus = text(
+                "SAVED MODEL SETTINGS ARE USED BY JETT.",
+                MUTED, 10);
+        modelStatus.setPadding(0, dp(10), 0, dp(5));
+        modelCard.addView(modelStatus);
+
+        TextView saveModel = jettVoiceButton(
+                "SAVE MODEL CONFIGURATION",
+                () -> {
+                    String endpointValue = endpoint.getText().toString().trim();
+                    String modelValue = model.getText().toString().trim();
+
+                    if (endpointValue.isEmpty() || modelValue.isEmpty()) {
+                        modelStatus.setText(
+                                "ENTER BOTH THE SERVER ENDPOINT AND MODEL.");
+                        modelStatus.setTextColor(GOLD);
+                        return;
+                    }
+
+                    modelPrefs.edit()
+                            .putString("endpoint", endpointValue)
+                            .putString("model", modelValue)
+                            .apply();
+
+                    JettOpenAiCompatibleProvider provider =
+                            configureJettProvider();
+
+                    modelStatus.setText(provider.isAvailable()
+                            ? "CONFIGURATION SAVED  /  READY FOR CONNECTION TEST"
+                            : "CONFIGURATION INVALID  /  CHECK ENDPOINT AND MODEL");
+                    modelStatus.setTextColor(
+                            provider.isAvailable() ? MINT : GOLD);
+                });
+        LinearLayout.LayoutParams saveParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        saveParams.topMargin = dp(10);
+        modelCard.addView(saveModel, saveParams);
+        add(modelCard);
+
+        section("JETT  /  LANGUAGE AND SPEECH");
+
+        LinearLayout languageCard = card();
+        languageCard.addView(text("RESPONSE LANGUAGE", MINT, 9));
+
+        String languageTag = getSharedPreferences(
+                "midnight_jett_voice", MODE_PRIVATE)
+                .getString("language_tag", Locale.getDefault().toLanguageTag());
+
+        String languageName = Locale.forLanguageTag(languageTag)
+                .getDisplayName(Locale.ENGLISH);
+
+        languageCard.addView(text(
+                languageName + "  /  " + languageTag, WHITE, 13));
+
+        TextView chooseLanguage = jettVoiceButton(
+                "MANAGE JETT LANGUAGES",
+                () -> showJettVoices());
+        LinearLayout.LayoutParams languageParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        languageParams.topMargin = dp(10);
+        languageCard.addView(chooseLanguage, languageParams);
+
+        TextView speech = jettVoiceButton(
+                "SPEECH AND VOICE SETTINGS",
+                () -> showJettSpeechSettings());
+        LinearLayout.LayoutParams speechParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        speechParams.topMargin = dp(8);
+        languageCard.addView(speech, speechParams);
+
+        TextView autoSpeak = jettVoiceButton(
+                "TOGGLE AUTOMATIC SPEECH",
+                () -> {
+                    SharedPreferences prefs = getSharedPreferences(
+                            "midnight_jett_voice", Context.MODE_PRIVATE);
+                    boolean enabled = !prefs.getBoolean("auto_speak", true);
+                    prefs.edit().putBoolean("auto_speak", enabled).apply();
+                    modelStatus.setText(
+                            enabled ? "JETT AUTOMATIC SPEECH ENABLED."
+                                    : "JETT AUTOMATIC SPEECH DISABLED.");
+                    modelStatus.setTextColor(enabled ? MINT : GOLD);
+                });
+        LinearLayout.LayoutParams autoParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        autoParams.topMargin = dp(8);
+        languageCard.addView(autoSpeak, autoParams);
+        add(languageCard);
+
+        section("ACCOUNT AND SECURITY");
+
+        LinearLayout accountCard = card();
+        accountCard.addView(text(
+                "WALLET WATCH ADDRESS  /  ACCOUNT",
+                MINT, 9));
+        accountCard.addView(text(
+                walletAddress.isEmpty()
+                        ? "No watch address connected."
+                        : walletAddress,
+                WHITE, 11));
+
+        TextView accountButton = jettVoiceButton(
+                "OPEN ACCOUNT AND WALLET",
+                () -> {
+                    activePage = "WALLET";
+                    renderPage();
+                });
+        LinearLayout.LayoutParams accountParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        accountParams.topMargin = dp(10);
+        accountCard.addView(accountButton, accountParams);
+        add(accountCard);
+
+        section("PLATFORM INFORMATION");
+
+        LinearLayout about = card();
+        addPair(about, "PLATFORM", "MIDNIGHT 2030");
+        addPair(about, "NETWORK", "ETHEREUM CLASSIC MAINNET");
+        addPair(about, "APPLICATION", "MIDNIGHT COMMAND CENTRE");
+        addPair(about, "INTELLIGENCE", "JETT");
+        add(about);
+
+        add(text(
+                "Configuration changes are stored on this device. "
+                + "Changing a model endpoint does not itself test server "
+                + "reachability; send a message to JETT to test the connection.",
+                MUTED, 10));
+    }
+
     private void renderJett() {
         pageTitle("JETT", "INDEPENDENT INTELLIGENCE  /  MIDNIGHT");
 
@@ -1513,112 +1697,17 @@ public final class MainActivity extends FragmentActivity {
                 MUTED, 11));
         add(hero);
 
-        section("MODEL CONNECTION");
-
-        SharedPreferences settings = getSharedPreferences(
-                "midnight_jett_settings", MODE_PRIVATE);
-
-        LinearLayout configuration = card();
-
-        configuration.addView(text(
-                "OPENAI-COMPATIBLE MODEL SERVER", MINT, 9));
-
-        EditText endpoint = new EditText(this);
-        endpoint.setTextColor(WHITE);
-        endpoint.setHintTextColor(MUTED);
-        endpoint.setTextSize(12);
-        endpoint.setSingleLine(true);
-        endpoint.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        endpoint.setHint("https://your-model-server/v1");
-        endpoint.setText(settings.getString("endpoint", "http://localhost:9931/v1"));
-        endpoint.setPadding(dp(11), dp(10), dp(11), dp(10));
-        endpoint.setBackground(round(
-                Color.rgb(12, 19, 25), 9,
-                Color.rgb(45, 65, 73)));
-        configuration.addView(endpoint);
-
-        EditText model = new EditText(this);
-        model.setTextColor(WHITE);
-        model.setHintTextColor(MUTED);
-        model.setTextSize(12);
-        model.setSingleLine(true);
-        model.setHint("Model identifier");
-        model.setText(settings.getString("model", "Qwen3-0.6B"));
-        model.setPadding(dp(11), dp(10), dp(11), dp(10));
-        model.setBackground(round(
-                Color.rgb(12, 19, 25), 9,
-                Color.rgb(45, 65, 73)));
-
-        LinearLayout.LayoutParams modelParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        modelParams.topMargin = dp(8);
-        configuration.addView(model, modelParams);
-
+        JettOpenAiCompatibleProvider initialProvider = configureJettProvider();
         TextView connectionStatus = text(
-                "Checking model configuration...", GOLD, 10);
-        connectionStatus.setPadding(0, dp(10), 0, dp(5));
-        configuration.addView(connectionStatus);
-
-        JettOpenAiCompatibleProvider initialProvider =
-                configureJettProvider();
-
-        connectionStatus.setText(initialProvider.isAvailable()
-                ? "CONFIGURATION VALID  /  CONNECTION NOT YET TESTED"
-                : "MODEL NOT CONFIGURED  /  ENTER SERVER AND MODEL");
-
-        connectionStatus.setTextColor(
-                initialProvider.isAvailable() ? MINT : GOLD);
-
-        TextView save = text("SAVE MODEL CONFIGURATION  →", CYAN, 10);
-        save.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        save.setGravity(Gravity.CENTER);
-        save.setPadding(dp(10), dp(13), dp(10), dp(13));
-        save.setBackground(round(
-                Color.rgb(15, 37, 43), 9,
-                Color.rgb(42, 102, 108)));
-
-        LinearLayout.LayoutParams saveParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        saveParams.topMargin = dp(8);
-        configuration.addView(save, saveParams);
-
-        save.setOnClickListener(v -> {
-            String endpointValue =
-                    endpoint.getText().toString().trim();
-            String modelValue =
-                    model.getText().toString().trim();
-
-            if (endpointValue.isEmpty() || modelValue.isEmpty()) {
-                connectionStatus.setText(
-                        "BOTH SERVER ENDPOINT AND MODEL ARE REQUIRED.");
-                connectionStatus.setTextColor(GOLD);
-                return;
-            }
-
-            settings.edit()
-                    .putString("endpoint", endpointValue)
-                    .putString("model", modelValue)
-                    .apply();
-
-            JettOpenAiCompatibleProvider provider =
-                    configureJettProvider();
-
-            if (provider.isAvailable()) {
-                connectionStatus.setText(
-                        "CONFIGURATION VALID  /  TEST THE CONNECTION BY SENDING A MESSAGE");
-                connectionStatus.setTextColor(MINT);
-            } else {
-                connectionStatus.setText(
-                        "INVALID CONFIGURATION. CHECK HTTPS, HOST AND MODEL.");
-                connectionStatus.setTextColor(GOLD);
-            }
-        });
-
-        add(configuration);
-
+                initialProvider.isAvailable()
+                        ? "MODEL CONFIGURED  /  SETTINGS"
+                        : "MODEL NOT CONFIGURED  /  OPEN SETTINGS",
+                initialProvider.isAvailable() ? MINT : GOLD, 9);
+        connectionStatus.setPadding(0, 0, 0, dp(10));
         section("CONVERSATION");
 
         LinearLayout conversation = card();
+        conversation.addView(connectionStatus);
 
         android.widget.ScrollView transcriptScroll =
                 new android.widget.ScrollView(this);
@@ -1634,7 +1723,7 @@ public final class MainActivity extends FragmentActivity {
         if (history.isEmpty()) {
             transcript.addView(text(
                     "JETT  /  READY FOR CONNECTION\n\n"
-                    + "Configure a compatible model server above. "
+                    + "Configure your model connection in Settings. "
                     + "Once connected, you can speak naturally with JETT "
                     + "about general knowledge, reasoning, technology, "
                     + "problem-solving and MIDNIGHT.",
