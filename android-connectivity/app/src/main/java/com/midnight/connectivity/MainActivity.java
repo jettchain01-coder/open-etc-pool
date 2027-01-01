@@ -2783,11 +2783,12 @@ public final class MainActivity extends FragmentActivity {
 
         String tag = locale.toLanguageTag().toLowerCase(Locale.ROOT);
 
-        // Android internal voice variants are not user-facing languages.
+        // Reject Android TTS private-use and implementation-specific locales.
         if (!locale.getVariant().isEmpty()) return false;
-        if (tag.contains("-x-lvariant-")) return false;
+        if (locale.getExtension(Locale.PRIVATE_USE_EXTENSION) != null) return false;
+        if (tag.contains("-x-") || tag.contains("lvariant")) return false;
 
-        return language.length() == 2 || language.length() == 3;
+        return language.matches("[a-z]{2,3}");
     }
 
     private Locale jettCleanLocale(Locale source) {
