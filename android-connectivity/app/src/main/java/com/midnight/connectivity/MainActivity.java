@@ -1449,8 +1449,8 @@ public final class MainActivity extends FragmentActivity {
 
         JettOpenAiCompatibleProvider provider =
                 new JettOpenAiCompatibleProvider(
-                        settings.getString("endpoint", ""),
-                        settings.getString("model", ""),
+                        settings.getString("endpoint", "http://localhost:9931/v1"),
+                        settings.getString("model", "Qwen3-0.6B"),
                         "");
 
         getJettCore().setProvider(provider);
@@ -1494,7 +1494,7 @@ public final class MainActivity extends FragmentActivity {
         endpoint.setSingleLine(true);
         endpoint.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setHint("https://your-model-server/v1");
-        endpoint.setText(settings.getString("endpoint", ""));
+        endpoint.setText(settings.getString("endpoint", "http://localhost:9931/v1"));
         endpoint.setPadding(dp(11), dp(10), dp(11), dp(10));
         endpoint.setBackground(round(
                 Color.rgb(12, 19, 25), 9,
@@ -1507,7 +1507,7 @@ public final class MainActivity extends FragmentActivity {
         model.setTextSize(12);
         model.setSingleLine(true);
         model.setHint("Model identifier");
-        model.setText(settings.getString("model", ""));
+        model.setText(settings.getString("model", "Qwen3-0.6B"));
         model.setPadding(dp(11), dp(10), dp(11), dp(10));
         model.setBackground(round(
                 Color.rgb(12, 19, 25), 9,

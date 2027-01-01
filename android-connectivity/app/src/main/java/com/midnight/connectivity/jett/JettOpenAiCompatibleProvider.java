@@ -130,6 +130,10 @@ public final class JettOpenAiCompatibleProvider implements JettProvider {
 
             payload.put("messages", messages);
 
+            JSONObject templateOptions = new JSONObject();
+            templateOptions.put("enable_thinking", false);
+            payload.put("chat_template_kwargs", templateOptions);
+
             byte[] body = payload.toString()
                     .getBytes(StandardCharsets.UTF_8);
 
@@ -174,7 +178,7 @@ public final class JettOpenAiCompatibleProvider implements JettProvider {
                         "JETT model server returned an empty answer.");
             }
 
-            return content.trim();
+            return cleanContent(content);
 
         } finally {
             if (connection != null) {
@@ -237,4 +241,16 @@ public final class JettOpenAiCompatibleProvider implements JettProvider {
                     output.toByteArray(), StandardCharsets.UTF_8);
         }
     }
+
+    private static String cleanContent(String content) {
+        if (content == null) {
+            return "";
+        }
+
+        String cleaned = content.replaceAll(
+                "(?is)<think>.*?</think>", "");
+        cleaned = cleaned.replaceAll("(?i)</?think>", "");
+        return cleaned.trim();
+    }
+
 }
