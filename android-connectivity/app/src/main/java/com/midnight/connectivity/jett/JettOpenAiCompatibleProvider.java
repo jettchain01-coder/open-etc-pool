@@ -21,15 +21,26 @@ public final class JettOpenAiCompatibleProvider implements JettProvider {
     private final String endpoint;
     private final String model;
     private final String apiKey;
+    private final String responseLanguage;
 
     public JettOpenAiCompatibleProvider(
             String endpoint,
             String model,
             String apiKey) {
+        this(endpoint, model, apiKey, "");
+    }
+
+    public JettOpenAiCompatibleProvider(
+            String endpoint,
+            String model,
+            String apiKey,
+            String responseLanguage) {
 
         this.endpoint = endpoint == null ? "" : endpoint.trim();
         this.model = model == null ? "" : model.trim();
         this.apiKey = apiKey == null ? "" : apiKey.trim();
+        this.responseLanguage = responseLanguage == null
+                ? "" : responseLanguage.trim();
     }
 
     @Override
@@ -211,7 +222,12 @@ public final class JettOpenAiCompatibleProvider implements JettProvider {
                 + "Do not claim to have performed an action unless it "
                 + "actually happened. "
                 + "Use MIDNIGHT context when relevant, but do not limit "
-                + "your knowledge or identity to the MIDNIGHT ecosystem.";
+                + "your knowledge or identity to the MIDNIGHT ecosystem. "
+                + (responseLanguage.isEmpty() ? "" :
+                    "Respond in " + responseLanguage
+                    + " by default. Keep your replies in that language "
+                    + "unless the user explicitly requests another language. "
+                    + "Preserve technical names, code and URLs where appropriate.");
     }
 
     private String readResponse(InputStream stream) throws Exception {
