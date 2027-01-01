@@ -2775,6 +2775,21 @@ public final class MainActivity extends FragmentActivity {
     }
 
 
+    private boolean jettIsUsableLocale(Locale locale) {
+        if (locale == null) return false;
+
+        String language = locale.getLanguage();
+        if (language == null || language.isEmpty()) return false;
+
+        String tag = locale.toLanguageTag().toLowerCase(Locale.ROOT);
+
+        // Android internal voice variants are not user-facing languages.
+        if (!locale.getVariant().isEmpty()) return false;
+        if (tag.contains("-x-lvariant-")) return false;
+
+        return language.length() == 2 || language.length() == 3;
+    }
+
     private Locale jettCleanLocale(Locale source) {
         if (source == null) return Locale.getDefault();
 
@@ -2836,7 +2851,7 @@ public final class MainActivity extends FragmentActivity {
         java.util.Set<Locale> installed = jettTts.getAvailableLanguages();
         if (installed != null) {
             for (Locale locale : installed) {
-                if (locale != null && !locale.getLanguage().isEmpty()) {
+                if (jettIsUsableLocale(locale)) {
                     Locale clean = jettCleanLocale(locale);
                     catalogue.putIfAbsent(
                             clean.toLanguageTag().toLowerCase(Locale.ROOT), clean);
@@ -2848,7 +2863,7 @@ public final class MainActivity extends FragmentActivity {
         if (availableVoices != null) {
             for (Voice voice : availableVoices) {
                 Locale locale = voice.getLocale();
-                if (locale != null && !locale.getLanguage().isEmpty()) {
+                if (jettIsUsableLocale(locale)) {
                     Locale clean = jettCleanLocale(locale);
                     catalogue.putIfAbsent(
                             clean.toLanguageTag().toLowerCase(Locale.ROOT), clean);
