@@ -2775,14 +2775,51 @@ public final class MainActivity extends FragmentActivity {
     }
 
 
-    private String jettLanguageName(Locale locale) {
-        String name = locale.getDisplayName(locale);
-        if (name == null || name.trim().isEmpty()) {
-            name = locale.getDisplayName(Locale.ENGLISH);
+    private Locale jettCleanLocale(Locale source) {
+        if (source == null) return Locale.getDefault();
+
+        String language = source.getLanguage();
+
+        if (language != null && language.length() == 3) {
+            for (Locale known : Locale.getAvailableLocales()) {
+                try {
+                    if (known.getLanguage().length() == 2
+                            && known.getISO3Language()
+                                    .equalsIgnoreCase(language)) {
+                        language = known.getLanguage();
+                        break;
+                    }
+                } catch (Exception ignored) {}
+            }
         }
-        return name == null || name.trim().isEmpty()
-                ? locale.toLanguageTag()
-                : name;
+
+        try {
+            Locale.Builder builder = new Locale.Builder()
+                    .setLanguage(language == null || language.isEmpty()
+                            ? "en" : language);
+            if (!source.getCountry().isEmpty()) {
+                builder.setRegion(source.getCountry());
+            }
+            return builder.build();
+        } catch (Exception ignored) {
+            return new Locale(language == null ? "en" : language,
+                    source.getCountry());
+        }
+    }
+
+    private String jettLanguageName(Locale locale) {
+        Locale clean = jettCleanLocale(locale);
+        String nativeName = clean.getDisplayName(clean);
+        String englishName = clean.getDisplayName(Locale.ENGLISH);
+
+        if (nativeName == null || nativeName.trim().isEmpty()) {
+            return clean.toLanguageTag();
+        }
+        if (englishName != null
+                && !englishName.equalsIgnoreCase(nativeName)) {
+            return nativeName + "  (" + englishName + ")";
+        }
+        return nativeName;
     }
 
     private void showJettVoices() {
@@ -2800,7 +2837,9 @@ public final class MainActivity extends FragmentActivity {
         if (installed != null) {
             for (Locale locale : installed) {
                 if (locale != null && !locale.getLanguage().isEmpty()) {
-                    catalogue.put(locale.toLanguageTag(), locale);
+                    Locale clean = jettCleanLocale(locale);
+                    catalogue.putIfAbsent(
+                            clean.toLanguageTag().toLowerCase(Locale.ROOT), clean);
                 }
             }
         }
@@ -2810,14 +2849,18 @@ public final class MainActivity extends FragmentActivity {
             for (Voice voice : availableVoices) {
                 Locale locale = voice.getLocale();
                 if (locale != null && !locale.getLanguage().isEmpty()) {
-                    catalogue.put(locale.toLanguageTag(), locale);
+                    Locale clean = jettCleanLocale(locale);
+                    catalogue.putIfAbsent(
+                            clean.toLanguageTag().toLowerCase(Locale.ROOT), clean);
                 }
             }
         }
 
         Locale deviceLocale = Locale.getDefault();
         if (!deviceLocale.getLanguage().isEmpty()) {
-            catalogue.putIfAbsent(deviceLocale.toLanguageTag(), deviceLocale);
+            Locale clean = jettCleanLocale(deviceLocale);
+            catalogue.putIfAbsent(
+                    clean.toLanguageTag().toLowerCase(Locale.ROOT), clean);
         }
 
         ArrayList<Locale> languages =
@@ -2851,10 +2894,28 @@ public final class MainActivity extends FragmentActivity {
         ArrayList<String> labels = new ArrayList<>();
 
         android.widget.ArrayAdapter<String> adapter =
-                new android.widget.ArrayAdapter<>(
+                new android.widget.ArrayAdapter<String>(
                         this,
                         android.R.layout.simple_list_item_1,
-                        labels);
+                        labels) {
+                    @Override
+                    public android.view.View getView(
+                            int position,
+                            android.view.View convertView,
+                            android.view.ViewGroup parent) {
+                        TextView item = (TextView) super.getView(
+                                position, convertView, parent);
+                        item.setTextColor(WHITE);
+                        item.setTextSize(15);
+                        item.setPadding(dp(14), dp(15), dp(12), dp(15));
+                        item.setBackgroundColor(Color.TRANSPARENT);
+                        return item;
+                    }
+                };
+
+        list.setDivider(new android.graphics.drawable.ColorDrawable(
+                Color.rgb(48, 59, 68)));
+        list.setDividerHeight(dp(1));
 
         list.setAdapter(adapter);
 
@@ -2904,13 +2965,48 @@ public final class MainActivity extends FragmentActivity {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle("JETT  /  LANGUAGE CENTRE")
                         .setView(panel)
+                        .setNeutralButton("ADD LANGUAGE DATA", (d, which) -> {
+                            try {
+                                startActivity(new android.content.Intent(
+                                        "com.android.settings.TTS_SETTINGS"));
+                            } catch (Exception ignored) {
+                                startActivity(new android.content.Intent(
+                                        android.provider.Settings.ACTION_SETTINGS));
+                            }
+                        })
                         .setNegativeButton("CLOSE", null)
                         .create();
+
+        dialog.setOnShowListener(ignored -> {
+            android.view.Window window = dialog.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(
+                                Color.rgb(13, 18, 24)));
+            }
+            int titleId = getResources().getIdentifier(
+                    "alertTitle", "id", "android");
+            TextView title = dialog.findViewById(titleId);
+            if (title != null) title.setTextColor(WHITE);
+
+            if (dialog.getButton(
+                    android.app.AlertDialog.BUTTON_NEUTRAL) != null) {
+                dialog.getButton(
+                        android.app.AlertDialog.BUTTON_NEUTRAL)
+                        .setTextColor(MINT);
+            }
+            if (dialog.getButton(
+                    android.app.AlertDialog.BUTTON_NEGATIVE) != null) {
+                dialog.getButton(
+                        android.app.AlertDialog.BUTTON_NEGATIVE)
+                        .setTextColor(WHITE);
+            }
+        });
 
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= visibleLocales.size()) return;
 
-            Locale selected = visibleLocales.get(position);
+            Locale selected = jettCleanLocale(visibleLocales.get(position));
             int result = jettTts.setLanguage(selected);
 
             if (result == TextToSpeech.LANG_MISSING_DATA
@@ -2946,7 +3042,8 @@ public final class MainActivity extends FragmentActivity {
 
         if (available != null) {
             for (Voice voice : available) {
-                if (voice.getLocale().getLanguage()
+                Locale voiceLocale = jettCleanLocale(voice.getLocale());
+                if (voiceLocale.getLanguage()
                         .equalsIgnoreCase(locale.getLanguage())) {
                     matching.add(voice);
                 }
