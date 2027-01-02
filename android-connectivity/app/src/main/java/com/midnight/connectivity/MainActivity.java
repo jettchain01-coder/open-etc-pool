@@ -2098,29 +2098,47 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void pageTitle(String title, String subtitle) {
-        TextView t = text(title, WHITE, 20);
+        TextView t = text(title, WHITE, 23);
         t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        t.setLetterSpacing(0.05f);
-        t.setPadding(0, dp(10), 0, dp(5));
+        t.setLetterSpacing(0.015f);
+        t.setPadding(0, dp(13), 0, dp(6));
         add(t);
-        TextView s = text(subtitle, MUTED, 11);
-        s.setPadding(0, 0, 0, dp(17));
+
+        TextView s = text(subtitle, MUTED, 10);
+        s.setLetterSpacing(0.035f);
+        s.setPadding(0, 0, 0, dp(19));
         add(s);
     }
 
     private void section(String value) {
-        TextView t = text(value, MUTED, 9);
-        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        t.setLetterSpacing(0.12f);
-        t.setPadding(0, dp(19), 0, dp(9));
-        add(t);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setOrientation(LinearLayout.HORIZONTAL);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView label = text(value, CYAN, 9);
+        label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        label.setLetterSpacing(0.10f);
+        heading.addView(label);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(39, 61, 68));
+        LinearLayout.LayoutParams line =
+                new LinearLayout.LayoutParams(0, dp(1), 1f);
+        line.leftMargin = dp(12);
+        heading.addView(divider, line);
+
+        heading.setPadding(0, dp(22), 0, dp(10));
+        add(heading);
     }
 
     private LinearLayout card() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(15), dp(15), dp(15), dp(15));
-        box.setBackground(round(PANEL, 15, Color.rgb(38, 47, 54)));
+        box.setPadding(dp(17), dp(17), dp(17), dp(17));
+        box.setBackground(round(
+                PANEL, 17, Color.rgb(42, 52, 60)));
+        box.setClipToPadding(false);
+        box.setClipChildren(false);
         return box;
     }
 
