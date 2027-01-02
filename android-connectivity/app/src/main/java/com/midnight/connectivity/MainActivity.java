@@ -122,6 +122,7 @@ public final class MainActivity extends FragmentActivity {
     private TextView minersOnline;
     private TextView commandOnlineValue;
     private TextView commandOfflineValue;
+    private TextView commandWorkerState;
     private TextView maturedBlocks;
     private TextView immatureBlocks;
     private TextView candidates;
@@ -907,6 +908,15 @@ public final class MainActivity extends FragmentActivity {
                 "OFFLINE WORKERS", GOLD), weighted());
 
         add(workerActivity);
+
+        commandWorkerState = text(
+                minersFresh ? "●  LIVE WORKER SNAPSHOT"
+                        : hasMiners ? "●  LAST KNOWN WORKER DATA · STALE"
+                        : "●  WAITING FOR WORKER SNAPSHOT",
+                minersFresh ? MINT : GOLD, 8);
+        commandWorkerState.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        commandWorkerState.setPadding(dp(4), dp(7), 0, dp(2));
+        add(commandWorkerState);
 
         commandOnlineValue = metricNumber(workerActivity, 0);
         commandOfflineValue = metricNumber(workerActivity, 1);
@@ -2461,6 +2471,14 @@ public final class MainActivity extends FragmentActivity {
         if (minersOnline != null) minersOnline.setText(currentMiners >= 0 ? String.valueOf(currentMiners) : "—");
         if (commandOnlineValue != null) commandOnlineValue.setText(onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—");
         if (commandOfflineValue != null) commandOfflineValue.setText(offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—");
+        if (commandWorkerState != null) {
+            commandWorkerState.setText(minersFresh
+                    ? "●  LIVE WORKER SNAPSHOT"
+                    : hasMiners
+                            ? "●  LAST KNOWN WORKER DATA · STALE"
+                            : "●  WAITING FOR WORKER SNAPSHOT");
+            commandWorkerState.setTextColor(minersFresh ? MINT : GOLD);
+        }
         if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
         if (immatureBlocks != null) immatureBlocks.setText(currentImmature >= 0 ? String.valueOf(currentImmature) : "—");
         if (candidates != null) candidates.setText(currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—");
