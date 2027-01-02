@@ -120,6 +120,8 @@ public final class MainActivity extends FragmentActivity {
     private TextView poolHashrate;
     private TextView homeFeedState;
     private TextView minersOnline;
+    private TextView commandOnlineValue;
+    private TextView commandOfflineValue;
     private TextView maturedBlocks;
     private TextView immatureBlocks;
     private TextView candidates;
@@ -892,6 +894,22 @@ public final class MainActivity extends FragmentActivity {
                 currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—",
                 "CANDIDATES", CYAN), weighted());
         add(row2);
+
+        // Dedicated worker activity intelligence.
+        LinearLayout workerActivity = horizontal();
+
+        workerActivity.addView(metricCard(
+                onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—",
+                "ONLINE WORKERS", MINT), weighted());
+
+        workerActivity.addView(metricCard(
+                offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—",
+                "OFFLINE WORKERS", GOLD), weighted());
+
+        add(workerActivity);
+
+        commandOnlineValue = metricNumber(workerActivity, 0);
+        commandOfflineValue = metricNumber(workerActivity, 1);
 
         minersOnline = metricNumber(row1, 0);
         maturedBlocks = metricNumber(row1, 1);
@@ -2441,6 +2459,8 @@ public final class MainActivity extends FragmentActivity {
             homeFeedState.setTextColor(statsFresh ? MINT : GOLD);
         }
         if (minersOnline != null) minersOnline.setText(currentMiners >= 0 ? String.valueOf(currentMiners) : "—");
+        if (commandOnlineValue != null) commandOnlineValue.setText(onlineMiners >= 0 ? String.valueOf(onlineMiners) : "—");
+        if (commandOfflineValue != null) commandOfflineValue.setText(offlineMiners >= 0 ? String.valueOf(offlineMiners) : "—");
         if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
         if (immatureBlocks != null) immatureBlocks.setText(currentImmature >= 0 ? String.valueOf(currentImmature) : "—");
         if (candidates != null) candidates.setText(currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—");
