@@ -1661,6 +1661,15 @@ public final class MainActivity extends FragmentActivity {
         accountCard.addView(accountButton, accountParams);
         add(accountCard);
 
+        section("SESSION SECURITY");
+
+        LinearLayout security = card();
+        addPair(security, "AUTOMATIC SESSION LOCK",
+                "50 SECONDS OF BACKGROUND INACTIVITY");
+        addPair(security, "AUTHENTICATION",
+                "ANDROID BIOMETRIC PROMPT");
+        add(security);
+
         section("PLATFORM INFORMATION");
 
         LinearLayout about = card();
