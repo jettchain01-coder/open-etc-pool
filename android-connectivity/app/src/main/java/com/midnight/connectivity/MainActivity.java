@@ -124,6 +124,8 @@ public final class MainActivity extends FragmentActivity {
     private TextView commandOfflineValue;
     private TextView commandWorkerState;
     private TextView commandFeedOverview;
+    private TextView commandActivityTimeline;
+    private final ArrayList<String> commandActivityEvents = new ArrayList<>();
     private TextView maturedBlocks;
     private TextView immatureBlocks;
     private TextView candidates;
@@ -893,6 +895,25 @@ public final class MainActivity extends FragmentActivity {
         commandFeedOverview.setLineSpacing(dp(5), 1f);
         feedIntegrity.addView(commandFeedOverview);
         add(feedIntegrity);
+
+        // Evidence-based operational activity timeline.
+        LinearLayout activity = card();
+        activity.setPadding(dp(15), dp(13), dp(15), dp(13));
+        activity.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(43, 57, 63)));
+
+        TextView activityLabel = text(
+                "OPERATIONAL ACTIVITY  /  OBSERVED EVENTS", MINT, 8);
+        activityLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        activityLabel.setLetterSpacing(0.09f);
+        activity.addView(activityLabel);
+
+        commandActivityTimeline = text(
+                buildCommandActivityTimeline(), WHITE, 10);
+        commandActivityTimeline.setPadding(0, dp(10), 0, 0);
+        commandActivityTimeline.setLineSpacing(dp(5), 1f);
+        activity.addView(commandActivityTimeline);
+        add(activity);
 
         // Operational metrics.
         section("OPERATIONAL INTELLIGENCE");
@@ -2479,6 +2500,30 @@ public final class MainActivity extends FragmentActivity {
         feedBadge.setTextColor(statsFresh ? MINT : hasStats ? GOLD : CYAN);
     }
 
+    private void recordCommandActivity(String message) {
+        if (message == null || message.trim().isEmpty()) return;
+        commandActivityEvents.add(0,
+                time(System.currentTimeMillis()) + "  /  " + message);
+        while (commandActivityEvents.size() > 8) {
+            commandActivityEvents.remove(commandActivityEvents.size() - 1);
+        }
+        if (commandActivityTimeline != null) {
+            commandActivityTimeline.setText(buildCommandActivityTimeline());
+        }
+    }
+
+    private String buildCommandActivityTimeline() {
+        if (commandActivityEvents.isEmpty()) {
+            return "AWAITING OBSERVATIONS  /  Verified feed changes will appear here.";
+        }
+        StringBuilder result = new StringBuilder();
+        for (String event : commandActivityEvents) {
+            if (result.length() > 0) result.append("\n");
+            result.append("•  ").append(event);
+        }
+        return result.toString();
+    }
+
     private void updateMetrics() {
         updateHeader();
         if (poolHashrate != null) poolHashrate.setText(formatHashrate(currentHashrate));
@@ -2687,6 +2732,11 @@ public final class MainActivity extends FragmentActivity {
                 final String finalDifficulty = difficulty;
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    if (!hasStats) {
+                        recordCommandActivity("First complete pool statistics snapshot received.");
+                    } else if (!statsFresh) {
+                        recordCommandActivity("Pool statistics feed recovered.");
+                    }
                     currentHashrate = hr;
                     currentMiners = miners;
                     currentMatured = matured;
@@ -2703,6 +2753,9 @@ public final class MainActivity extends FragmentActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    if (statsFresh) {
+                        recordCommandActivity("Pool statistics feed interrupted; last snapshot retained as stale.");
+                    }
                     statsFresh = false;
                     if (!hasStats) feedMessage = "FEED UNAVAILABLE";
                     updateMetrics();
@@ -2764,8 +2817,18 @@ public final class MainActivity extends FragmentActivity {
                             }
                         }
                     }
+                    if (!hasMiners) {
+                        recordCommandActivity("First verified worker snapshot received: "
+                                + on + " online, " + off + " offline.");
+                    } else if (!minersFresh) {
+                        recordCommandActivity("Worker telemetry feed recovered.");
+                    } else if (onlineMiners != on || offlineMiners != off) {
+                        recordCommandActivity("Worker counts changed: "
+                                + on + " online, " + off + " offline.");
+                    }
                     previousMinerSnapshot = snapshot;
                     if (!event.isEmpty()) {
+                        recordCommandActivity(event);
                         jettLatestEvent = event;
                         if (jettEventText != null && jettEventCard != null) {
                             jettEventText.setText(event);
@@ -2783,6 +2846,9 @@ public final class MainActivity extends FragmentActivity {
             } catch (Exception ignored) {
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    if (minersFresh) {
+                        recordCommandActivity("Worker telemetry feed interrupted; last snapshot retained as stale.");
+                    }
                     minersFresh = false;
                     updateMetrics();
                 });
@@ -2817,6 +2883,18 @@ public final class MainActivity extends FragmentActivity {
 
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    if (!hasBlocks) {
+                        recordCommandActivity("First verified block lifecycle snapshot received.");
+                    } else if (!blocksFresh) {
+                        recordCommandActivity("Block lifecycle feed recovered.");
+                    } else if (blockCandidateCount != candidateCount
+                            || blockImmatureCount != immatureCount
+                            || blockMaturedCount != maturedCount) {
+                        recordCommandActivity("Block lifecycle counts changed: "
+                                + candidateCount + " candidates, "
+                                + immatureCount + " immature, "
+                                + maturedCount + " matured.");
+                    }
                     candidateRecords = candidates;
                     immatureRecords = immature;
                     maturedRecords = matured;
@@ -2830,6 +2908,9 @@ public final class MainActivity extends FragmentActivity {
             } catch (Exception ignored) {
                 runOnUiThread(() -> {
                     if (!alive || !sessionUnlocked) return;
+                    if (blocksFresh) {
+                        recordCommandActivity("Block lifecycle feed interrupted; last records retained as stale.");
+                    }
                     blocksFresh = false;
                     updateMetrics();
                 });
