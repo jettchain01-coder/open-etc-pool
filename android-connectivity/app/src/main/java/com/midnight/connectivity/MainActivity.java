@@ -1454,6 +1454,36 @@ public final class MainActivity extends FragmentActivity {
                 ? String.valueOf(blockMaturedCount) : "—", "MATURED", MINT), weighted());
         add(summary);
 
+        LinearLayout lifecycle = card();
+        lifecycle.setPadding(dp(15), dp(14), dp(15), dp(14));
+        lifecycle.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(43, 57, 63)));
+
+        TextView lifecycleLabel = text(
+                "LIFECYCLE CONTROL  /  EVIDENCE STATUS", CYAN, 8);
+        lifecycleLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        lifecycleLabel.setLetterSpacing(0.09f);
+        lifecycle.addView(lifecycleLabel);
+
+        TextView lifecycleFlow = text(
+                "CANDIDATE  →  IMMATURE  →  MATURED", WHITE, 11);
+        lifecycleFlow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        lifecycleFlow.setPadding(0, dp(11), 0, dp(6));
+        lifecycle.addView(lifecycleFlow);
+
+        TextView lifecycleEvidence = text(
+                buildBlockLifecycleOverview(), MUTED, 10);
+        lifecycleEvidence.setLineSpacing(dp(5), 1f);
+        lifecycle.addView(lifecycleEvidence);
+
+        TextView payoutBoundary = text(
+                "PAYOUT STATUS  /  NOT ESTABLISHED BY BLOCK COUNTS",
+                GOLD, 8);
+        payoutBoundary.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        payoutBoundary.setPadding(0, dp(12), 0, 0);
+        lifecycle.addView(payoutBoundary);
+        add(lifecycle);
+
         renderBlockGroup("CANDIDATE BLOCKS", candidateRecords, blockCandidateCount, CYAN);
         renderBlockGroup("IMMATURE BLOCKS", immatureRecords, blockImmatureCount, GOLD);
         renderBlockGroup("MATURED BLOCKS", maturedRecords, blockMaturedCount, MINT);
@@ -1466,6 +1496,46 @@ public final class MainActivity extends FragmentActivity {
                 MUTED));
         add(integrity);
         addRefreshButton();
+    }
+
+    private String buildBlockLifecycleOverview() {
+        if (!hasBlocks) {
+            return "AWAITING VERIFIED BLOCK SNAPSHOT. Lifecycle counts and records "
+                    + "will appear after the block feed responds.";
+        }
+
+        StringBuilder overview = new StringBuilder();
+        overview.append("FEED  /  ")
+                .append(evidenceState(blocksFresh, hasBlocks))
+                .append("\n");
+
+        overview.append("CANDIDATE DETAILS  /  ")
+                .append(candidateRecords == null ? "NOT SUPPLIED"
+                        : candidateRecords.length() + " records returned")
+                .append("  ·  REPORTED TOTAL  /  ")
+                .append(blockCandidateCount >= 0
+                        ? String.valueOf(blockCandidateCount) : "UNAVAILABLE")
+                .append("\n");
+
+        overview.append("IMMATURE DETAILS  /  ")
+                .append(immatureRecords == null ? "NOT SUPPLIED"
+                        : immatureRecords.length() + " records returned")
+                .append("  ·  REPORTED TOTAL  /  ")
+                .append(blockImmatureCount >= 0
+                        ? String.valueOf(blockImmatureCount) : "UNAVAILABLE")
+                .append("\n");
+
+        overview.append("MATURED DETAILS  /  ")
+                .append(maturedRecords == null ? "NOT SUPPLIED"
+                        : maturedRecords.length() + " records returned")
+                .append("  ·  REPORTED TOTAL  /  ")
+                .append(blockMaturedCount >= 0
+                        ? String.valueOf(blockMaturedCount) : "UNAVAILABLE");
+
+        if (!blocksFresh) {
+            overview.append("\nLAST VALID SNAPSHOT IS RETAINED; CURRENT BLOCK STATE IS UNCONFIRMED.");
+        }
+        return overview.toString();
     }
 
     private void renderBlockGroup(String heading, JSONArray records, int count, int accent) {
