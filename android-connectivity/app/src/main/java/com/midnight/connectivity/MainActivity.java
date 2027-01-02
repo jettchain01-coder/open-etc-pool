@@ -823,6 +823,54 @@ public final class MainActivity extends FragmentActivity {
         hero.addView(heroNote);
         add(hero);
 
+        // Premium command shortcuts.
+        section("QUICK ACCESS");
+
+        LinearLayout shortcuts = horizontal();
+
+        String[][] destinations = {
+                {"◈", "MINING", "MINING"},
+                {"▤", "BLOCKS", "BLOCKS"},
+                {"⌁", "NETWORK", "NETWORK"},
+                {"◇", "ACCOUNT", "WALLET"}
+        };
+
+        for (String[] destination : destinations) {
+            final String target = destination[2];
+
+            LinearLayout action = card();
+            action.setGravity(Gravity.CENTER);
+            action.setPadding(dp(3), dp(10), dp(3), dp(9));
+            action.setBackground(round(
+                    PANEL_ALT, 12, Color.rgb(43, 57, 63)));
+            action.setClickable(true);
+            action.setFocusable(true);
+            action.setContentDescription(
+                    "Open " + destination[1]);
+
+            TextView symbol = text(destination[0], CYAN, 19);
+            symbol.setGravity(Gravity.CENTER);
+            action.addView(symbol);
+
+            TextView name = text(destination[1], WHITE, 7);
+            name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            name.setGravity(Gravity.CENTER);
+            name.setPadding(0, dp(5), 0, 0);
+            action.addView(name);
+
+            action.setOnClickListener(v -> {
+                activePage = target;
+                renderPage();
+            });
+
+            LinearLayout.LayoutParams actionParams =
+                    new LinearLayout.LayoutParams(0, dp(76), 1f);
+            actionParams.setMargins(dp(3), 0, dp(3), 0);
+            shortcuts.addView(action, actionParams);
+        }
+
+        add(shortcuts);
+
         // Operational metrics.
         section("OPERATIONAL INTELLIGENCE");
 
