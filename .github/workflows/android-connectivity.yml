@@ -82,7 +82,17 @@ jobs:
           MIDNIGHT_KEYSTORE_PASSWORD: ${{ secrets.MIDNIGHT_KEYSTORE_PASSWORD }}
           MIDNIGHT_KEY_ALIAS: ${{ secrets.MIDNIGHT_KEY_ALIAS }}
           MIDNIGHT_KEY_PASSWORD: ${{ secrets.MIDNIGHT_KEY_PASSWORD }}
-        run: gradle --no-daemon bundlePlayRelease assemblePlayRelease assembleDirectRelease
+        run: |
+          attempt=1
+          until gradle --no-daemon bundlePlayRelease assemblePlayRelease assembleDirectRelease; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "MIDNIGHT release build failed after 3 attempts."
+              false
+            fi
+            echo "Gradle dependency/build attempt $attempt failed. Retrying after 30 seconds..."
+            sleep 30
+            attempt=$((attempt + 1))
+          done
 
       - name: Verify Play APK signature
         run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --print-certs android-connectivity/app/build/outputs/apk/play/release/app-play-release.apk
