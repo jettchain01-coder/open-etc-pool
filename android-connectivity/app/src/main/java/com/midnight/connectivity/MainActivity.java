@@ -123,6 +123,7 @@ public final class MainActivity extends FragmentActivity {
     private TextView commandOnlineValue;
     private TextView commandOfflineValue;
     private TextView commandWorkerState;
+    private TextView commandFeedOverview;
     private TextView maturedBlocks;
     private TextView immatureBlocks;
     private TextView candidates;
@@ -874,6 +875,24 @@ public final class MainActivity extends FragmentActivity {
         briefing.addView(commandBriefing);
         add(briefing);
 
+        // Unified feed-integrity overview.
+        LinearLayout feedIntegrity = card();
+        feedIntegrity.setPadding(dp(15), dp(13), dp(15), dp(13));
+        feedIntegrity.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(43, 57, 63)));
+
+        TextView integrityLabel = text(
+                "COMMAND DATA INTEGRITY  /  FEED STATUS", CYAN, 8);
+        integrityLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        integrityLabel.setLetterSpacing(0.09f);
+        feedIntegrity.addView(integrityLabel);
+
+        commandFeedOverview = text(
+                buildCommandFeedOverview(), WHITE, 10);
+        commandFeedOverview.setPadding(0, dp(10), 0, 0);
+        commandFeedOverview.setLineSpacing(dp(5), 1f);
+        feedIntegrity.addView(commandFeedOverview);
+        add(feedIntegrity);
 
         // Operational metrics.
         section("OPERATIONAL INTELLIGENCE");
@@ -2479,6 +2498,9 @@ public final class MainActivity extends FragmentActivity {
                             : "●  WAITING FOR WORKER SNAPSHOT");
             commandWorkerState.setTextColor(minersFresh ? MINT : GOLD);
         }
+        if (commandFeedOverview != null) {
+            commandFeedOverview.setText(buildCommandFeedOverview());
+        }
         if (maturedBlocks != null) maturedBlocks.setText(currentMatured >= 0 ? String.valueOf(currentMatured) : "—");
         if (immatureBlocks != null) immatureBlocks.setText(currentImmature >= 0 ? String.valueOf(currentImmature) : "—");
         if (candidates != null) candidates.setText(currentCandidates >= 0 ? String.valueOf(currentCandidates) : "—");
@@ -2556,6 +2578,15 @@ public final class MainActivity extends FragmentActivity {
     private String evidenceState(boolean fresh, boolean received) {
         if (fresh) return "LIVE";
         return received ? "STALE" : "UNAVAILABLE";
+    }
+
+    private String buildCommandFeedOverview() {
+        return "POOL STATISTICS  /  "
+                + evidenceState(statsFresh, hasStats) + "\n"
+                + "WORKER TELEMETRY  /  "
+                + evidenceState(minersFresh, hasMiners) + "\n"
+                + "BLOCK LIFECYCLE  /  "
+                + evidenceState(blocksFresh, hasBlocks);
     }
 
     private String buildCommandEnvironmentStatus() {
