@@ -401,83 +401,191 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void renderWelcome() {
+        renderIntroduction(true);
+    }
+
+    private void renderIntroduction(boolean firstRun) {
+        renderIntroductionPage(firstRun, 0);
+    }
+
+    private void renderIntroductionPage(boolean firstRun, int page) {
+        final String[] systems = {
+                "MIDNIGHT POOL",
+                "MIDNIGHT WALLET",
+                "MIDNIGHT NETWORK",
+                "JETT INTELLIGENCE",
+                "MIDNIGHT SOCIAL",
+                "MIDNIGHT COMMAND"
+        };
+
+        final String[] labels = {
+                "REAL ETC MAINNET MINING",
+                "ACCOUNT AND ASSET VISIBILITY",
+                "INFRASTRUCTURE INTELLIGENCE",
+                "INDEPENDENT AI COMPANION",
+                "COMMUNITY AND PARTICIPATION",
+                "YOUR INTELLIGENCE HEADQUARTERS"
+        };
+
+        final String[] descriptions = {
+                "Connect to Ethereum Classic Mainnet mining. Follow workers, shares, block progress, matured rewards and verified pool activity.",
+                "Keep your mining account and public-address activity in view. Account visibility is the foundation for a more complete wallet experience.",
+                "Understand the network behind the pool with node health, blockchain information and infrastructure status.",
+                "Meet JETT: an independent MIDNIGHT intelligence companion for conversation, reasoning, planning and multilingual assistance.",
+                "Bring miners and the wider MIDNIGHT community together through identity, participation, referrals and shared progress.",
+                "One connected environment for pool intelligence, account visibility, network health, JETT and the MIDNIGHT ecosystem."
+        };
+
+        final String[] symbols = {
+                "◉", "◇", "⌁", "✦", "◎", "M"
+        };
+
+        int index = Math.max(0, Math.min(page, systems.length - 1));
+
         appRoot = new LinearLayout(this);
         appRoot.setOrientation(LinearLayout.VERTICAL);
         appRoot.setGravity(Gravity.CENTER);
-        appRoot.setPadding(dp(28), dp(30), dp(28), dp(30));
+        appRoot.setPadding(dp(25), dp(25), dp(25), dp(22));
         appRoot.setBackgroundColor(BLACK);
 
-        LinearLayout identity = new LinearLayout(this);
-        identity.setOrientation(LinearLayout.VERTICAL);
-        identity.setGravity(Gravity.CENTER);
+        TextView topLabel = text("MIDNIGHT  /  THE CONNECTED ECOSYSTEM", CYAN, 9);
+        topLabel.setGravity(Gravity.CENTER);
+        topLabel.setLetterSpacing(0.10f);
+        appRoot.addView(topLabel, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView emblem = text("M", WHITE, 54);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(5), dp(15), dp(5), dp(15));
+
+        TextView emblem = text(symbols[index], WHITE, 49);
         emblem.setGravity(Gravity.CENTER);
         emblem.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        emblem.setBackground(round(PANEL_ALT, 30, CYAN));
-        LinearLayout.LayoutParams emblemSize = new LinearLayout.LayoutParams(dp(104), dp(104));
-        emblemSize.bottomMargin = dp(26);
-        identity.addView(emblem, emblemSize);
+        emblem.setBackground(round(PANEL_ALT, 28, CYAN));
+        LinearLayout.LayoutParams emblemParams =
+                new LinearLayout.LayoutParams(dp(112), dp(112));
+        emblemParams.bottomMargin = dp(25);
+        content.addView(emblem, emblemParams);
 
-        TextView brand = text("MIDNIGHT", WHITE, 29);
-        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        brand.setLetterSpacing(0.20f);
-        brand.setGravity(Gravity.CENTER);
-        identity.addView(brand);
+        TextView counter = text(
+                String.format(Locale.US, "%02d  /  06", index + 1), MINT, 10);
+        counter.setGravity(Gravity.CENTER);
+        counter.setLetterSpacing(0.14f);
+        content.addView(counter);
 
-        TextView descriptor = text("ETHEREUM CLASSIC  /  MAINNET INTELLIGENCE", CYAN, 10);
-        descriptor.setLetterSpacing(0.12f);
-        descriptor.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams descriptorParams = new LinearLayout.LayoutParams(-1, -2);
-        descriptorParams.topMargin = dp(12);
-        identity.addView(descriptor, descriptorParams);
+        TextView title = text(systems[index], WHITE, 23);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setLetterSpacing(0.04f);
+        LinearLayout.LayoutParams titleParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        titleParams.topMargin = dp(13);
+        content.addView(title, titleParams);
 
-        TextView statement = text("ENGINEERED FOR THE NETWORK.", WHITE, 17);
-        statement.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        statement.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams statementParams = new LinearLayout.LayoutParams(-1, -2);
-        statementParams.topMargin = dp(38);
-        identity.addView(statement, statementParams);
+        TextView label = text(labels[index], CYAN, 9);
+        label.setGravity(Gravity.CENTER);
+        label.setLetterSpacing(0.09f);
+        LinearLayout.LayoutParams labelParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        labelParams.topMargin = dp(13);
+        content.addView(label, labelParams);
 
-        TextView detail = text("Mining intelligence, network telemetry and account visibility — connected to the Ethereum Classic Mainnet.", MUTED, 13);
-        detail.setGravity(Gravity.CENTER);
-        detail.setLineSpacing(dp(5), 1f);
-        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
-        detailParams.topMargin = dp(13);
-        identity.addView(detail, detailParams);
+        TextView description = text(descriptions[index], MUTED, 13);
+        description.setGravity(Gravity.CENTER);
+        description.setLineSpacing(dp(6), 1f);
+        LinearLayout.LayoutParams descriptionParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        descriptionParams.topMargin = dp(17);
+        content.addView(description, descriptionParams);
 
-        appRoot.addView(identity, new LinearLayout.LayoutParams(-1, 0, 1f));
+        TextView progress = text(
+                "INTRODUCTION  " + String.format(Locale.US, "%02d / 06", index + 1),
+                index == 5 ? MINT : CYAN, 10);
+        progress.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams progressParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        progressParams.topMargin = dp(27);
+        content.addView(progress, progressParams);
 
-        Button connect = new Button(this);
-        connect.setText("CONNECT MINING ACCOUNT");
-        connect.setTextColor(BLACK);
-        connect.setTextSize(12);
-        connect.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        connect.setAllCaps(true);
-        connect.setBackground(round(CYAN, 14, CYAN));
-        connect.setOnClickListener(v -> enterApp(true));
-        appRoot.addView(connect, new LinearLayout.LayoutParams(-1, dp(54)));
+        appRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        Button guest = new Button(this);
-        guest.setText("EXPLORE AS GUEST");
-        guest.setTextColor(WHITE);
-        guest.setTextSize(12);
-        guest.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        guest.setAllCaps(true);
-        guest.setBackground(round(PANEL_ALT, 14, Color.rgb(65, 77, 86)));
-        LinearLayout.LayoutParams guestParams = new LinearLayout.LayoutParams(-1, dp(54));
-        guestParams.topMargin = dp(10);
-        appRoot.addView(guest, guestParams);
-        guest.setOnClickListener(v -> enterApp(false));
+        Button primary = new Button(this);
+        primary.setText(index == 5 ? "ENTER MIDNIGHT" : "CONTINUE  →");
+        primary.setTextColor(BLACK);
+        primary.setTextSize(12);
+        primary.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        primary.setAllCaps(true);
+        primary.setBackground(round(CYAN, 14, CYAN));
+        appRoot.addView(primary, new LinearLayout.LayoutParams(-1, dp(54)));
 
-        TextView footer = text("INDEPENDENT MINERS  ·  VERIFIED MAINNET DATA", MUTED, 8);
-        footer.setGravity(Gravity.CENTER);
-        footer.setLetterSpacing(0.08f);
-        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(-1, -2);
-        footerParams.topMargin = dp(24);
-        appRoot.addView(footer, footerParams);
+        primary.setOnClickListener(v -> {
+            if (index < 5) {
+                renderIntroductionPage(firstRun, index + 1);
+            } else {
+                finishIntroduction(firstRun, false);
+            }
+        });
+
+        LinearLayout secondaryRow = new LinearLayout(this);
+        secondaryRow.setGravity(Gravity.CENTER);
+        secondaryRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        if (index > 0) {
+            Button back = new Button(this);
+            back.setText("← BACK");
+            back.setTextColor(WHITE);
+            back.setTextSize(10);
+            back.setAllCaps(true);
+            back.setBackground(round(PANEL_ALT, 12, PANEL_ALT));
+            secondaryRow.addView(back, new LinearLayout.LayoutParams(0, dp(46), 1f));
+            back.setOnClickListener(v ->
+                    renderIntroductionPage(firstRun, index - 1));
+        }
+
+        if (firstRun || index < 5) {
+            Button skip = new Button(this);
+            skip.setText(firstRun ? "SKIP INTRODUCTION" : "CLOSE INTRODUCTION");
+            skip.setTextColor(MUTED);
+            skip.setTextSize(9);
+            skip.setAllCaps(true);
+            skip.setBackgroundColor(Color.TRANSPARENT);
+            LinearLayout.LayoutParams skipParams =
+                    new LinearLayout.LayoutParams(0, dp(46), 1f);
+            if (index > 0) skipParams.leftMargin = dp(8);
+            secondaryRow.addView(skip, skipParams);
+            skip.setOnClickListener(v -> finishIntroduction(firstRun, false));
+        }
+
+        if (firstRun && index == 5) {
+            Button connect = new Button(this);
+            connect.setText("CONNECT ACCOUNT");
+            connect.setTextColor(WHITE);
+            connect.setTextSize(9);
+            connect.setAllCaps(true);
+            connect.setBackground(round(PANEL_ALT, 12, PANEL_ALT));
+            LinearLayout.LayoutParams connectParams =
+                    new LinearLayout.LayoutParams(0, dp(46), 1f);
+            connectParams.leftMargin = dp(8);
+            secondaryRow.addView(connect, connectParams);
+            connect.setOnClickListener(v -> finishIntroduction(true, true));
+        }
+
+        LinearLayout.LayoutParams secondaryParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        secondaryParams.topMargin = dp(8);
+        appRoot.addView(secondaryRow, secondaryParams);
 
         setContentView(appRoot);
+    }
+
+    private void finishIntroduction(boolean firstRun, boolean connectAccount) {
+        if (firstRun) {
+            enterApp(connectAccount);
+            return;
+        }
+
+        buildShell();
+        renderPage();
     }
 
     private void enterApp(boolean connectAccount) {
@@ -1660,6 +1768,24 @@ public final class MainActivity extends FragmentActivity {
         accountParams.topMargin = dp(10);
         accountCard.addView(accountButton, accountParams);
         add(accountCard);
+
+        section("MIDNIGHT INTRODUCTION");
+        LinearLayout introduction = card();
+        introduction.addView(text(
+                "EXPLORE THE SIX CONNECTED MIDNIGHT SYSTEMS",
+                MINT, 9));
+        introduction.addView(text(
+                "Revisit the platform introduction whenever you want. "
+                + "Your account, security and JETT preferences remain unchanged.",
+                MUTED, 11));
+        TextView revisitIntroduction = jettVoiceButton(
+                "REVISIT MIDNIGHT INTRODUCTION",
+                () -> renderIntroduction(false));
+        LinearLayout.LayoutParams introductionButtonParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        introductionButtonParams.topMargin = dp(10);
+        introduction.addView(revisitIntroduction, introductionButtonParams);
+        add(introduction);
 
         section("SESSION SECURITY");
 
