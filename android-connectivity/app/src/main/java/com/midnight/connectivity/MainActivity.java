@@ -768,22 +768,6 @@ public final class MainActivity extends FragmentActivity {
         pageTitle("COMMAND",
                 "MIDNIGHT  /  Mainnet intelligence environment");
 
-        LinearLayout briefing = card();
-        briefing.setPadding(dp(15), dp(14), dp(15), dp(14));
-        briefing.setBackground(round(
-                Color.rgb(12, 17, 20), 14, Color.rgb(39, 58, 61)));
-
-        TextView briefingLabel = text(
-                "COMMAND BRIEFING  /  VERIFIED OBSERVATIONS", MINT, 8);
-        briefingLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        briefingLabel.setLetterSpacing(0.09f);
-        briefing.addView(briefingLabel);
-
-        commandBriefing = text(buildCommandBriefing(), WHITE, 11);
-        commandBriefing.setPadding(0, dp(9), 0, 0);
-        briefing.addView(commandBriefing);
-        add(briefing);
-
         // Compact network performance hero.
         LinearLayout hero = card();
         hero.setPadding(dp(16), dp(16), dp(16), dp(15));
@@ -870,6 +854,23 @@ public final class MainActivity extends FragmentActivity {
         }
 
         add(shortcuts);
+
+        LinearLayout briefing = card();
+        briefing.setPadding(dp(15), dp(14), dp(15), dp(14));
+        briefing.setBackground(round(
+                Color.rgb(12, 17, 20), 14, Color.rgb(39, 58, 61)));
+
+        TextView briefingLabel = text(
+                "COMMAND BRIEFING  /  VERIFIED OBSERVATIONS", MINT, 8);
+        briefingLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        briefingLabel.setLetterSpacing(0.09f);
+        briefing.addView(briefingLabel);
+
+        commandBriefing = text(buildCommandBriefing(), WHITE, 11);
+        commandBriefing.setPadding(0, dp(9), 0, 0);
+        briefing.addView(commandBriefing);
+        add(briefing);
+
 
         // Operational metrics.
         section("OPERATIONAL INTELLIGENCE");
